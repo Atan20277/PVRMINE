@@ -1092,29 +1092,47 @@ uint32_t find_queue_family(DeviceCtx* dev, VkQueue queue) {
 
 void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchain,
                           uint32_t image_index, uint64_t present_index) {
+  // Every failure branch emits a structured event. Earlier versions returned
+  // silently on most paths, which made a broken dump indistinguishable from
+  // "frame not reached yet" when only the JSONL log was available.
+  auto fail = [&](const std::string& reason) {
+    std::string fields;
+    fields += "\"frame\":" + json_u64(present_index);
+    fields += ",\"reason\":" + json_string(reason);
+    log_event("dump", "failed", fields);
+    log_line('W', "DUMP frame=%llu failed: %s", static_cast<unsigned long long>(present_index),
+             reason.c_str());
+  };
+
   SwapchainInfo info;
   {
     std::lock_guard<std::mutex> lock(g_swapchain_mutex);
     auto it = g_swapchains.find(swapchain);
-    if (it == g_swapchains.end()) return;
+    if (it == g_swapchains.end()) {
+      fail("swapchain-not-registered");
+      return;
+    }
     info = it->second;
   }
   const uint32_t bpp = bytes_per_texel(info.format);
   if (bpp == 0) {
-    log_line('W', "DUMP frame=%llu skipped: unsupported format %s",
-             static_cast<unsigned long long>(present_index), format_name(info.format).c_str());
+    fail("unsupported-format:" + format_name(info.format));
     return;
   }
   if (!(info.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
-    log_line('W', "DUMP frame=%llu skipped: swapchain lacks TRANSFER_SRC (set "
-                   "PVRMINE_DUMP_ADD_TRANSFER=1 before creation)",
-             static_cast<unsigned long long>(present_index));
+    fail("missing-transfer-src-usage");
     return;
   }
-  if (image_index >= info.images.size()) return;
+  if (image_index >= info.images.size()) {
+    fail("image-index-out-of-range");
+    return;
+  }
   const uint32_t width = info.extent.width;
   const uint32_t height = info.extent.height;
-  if (width == 0 || height == 0) return;
+  if (width == 0 || height == 0) {
+    fail("zero-extent");
+    return;
+  }
   const VkDeviceSize size = static_cast<VkDeviceSize>(width) * height * bpp;
 
   DeviceDispatch& d = dev->down;
@@ -1123,15 +1141,13 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
       !d.BeginCommandBuffer || !d.EndCommandBuffer || !d.CmdCopyImageToBuffer ||
       !d.CreateFence || !d.WaitForFences || !d.MapMemory || !d.CmdPipelineBarrier ||
       !d.QueueSubmit || !dev->inst || !dev->inst->down.GetPhysicalDeviceMemoryProperties) {
-    log_line('W', "DUMP frame=%llu skipped: device functions unavailable",
-             static_cast<unsigned long long>(present_index));
+    fail("device-functions-unavailable");
     return;
   }
   // Make sure the application's rendering submit has completed so the image is
   // stable in PRESENT_SRC when we touch it.
   if (d.QueueWaitIdle && d.QueueWaitIdle(queue) != VK_SUCCESS) {
-    log_line('W', "DUMP frame=%llu skipped: queue wait idle failed",
-             static_cast<unsigned long long>(present_index));
+    fail("queue-wait-idle-failed");
     return;
   }
 
@@ -1140,7 +1156,10 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   buffer_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
   buffer_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   VkBuffer buffer = VK_NULL_HANDLE;
-  if (d.CreateBuffer(dev->device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) return;
+  if (d.CreateBuffer(dev->device, &buffer_info, nullptr, &buffer) != VK_SUCCESS) {
+    fail("create-buffer-failed");
+    return;
+  }
 
   VkMemoryRequirements req{};
   d.GetBufferMemoryRequirements(dev->device, buffer, &req);
@@ -1150,6 +1169,7 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
   if (type == UINT32_MAX) {
+    fail("no-host-visible-coherent-memory-type");
     if (d.DestroyBuffer) d.DestroyBuffer(dev->device, buffer, nullptr);
     return;
   }
@@ -1158,6 +1178,7 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   alloc_info.memoryTypeIndex = type;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   if (d.AllocateMemory(dev->device, &alloc_info, nullptr, &memory) != VK_SUCCESS) {
+    fail("allocate-memory-failed");
     if (d.DestroyBuffer) d.DestroyBuffer(dev->device, buffer, nullptr);
     return;
   }
@@ -1183,6 +1204,7 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
       }();
 
   bool ok = false;
+  bool reported = false;
   if (created && cmd) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1245,6 +1267,7 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
             fields += ",\"avgB\":" + json_u32(static_cast<uint32_t>(avg[2] + 0.5));
             fields += ",\"greenHeavy\":" + json_bool(green_heavy);
             fields += ",\"written\":" + json_bool(ok);
+            reported = true;
             log_event("dump", "frame", fields);
             log_line(ok ? 'I' : 'W', "DUMP frame=%llu %ux%u avgRGB=(%.0f,%.0f,%.0f) green=%d %s",
                      static_cast<unsigned long long>(present_index), width, height, avg[0],
@@ -1257,6 +1280,8 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
       }
     }
   }
+
+  if (!reported) fail("command-setup-submit-or-map-failed");
 
   if (fence && d.DestroyFence) d.DestroyFence(dev->device, fence, nullptr);
   if (pool && d.DestroyCommandPool) d.DestroyCommandPool(dev->device, pool, nullptr);
@@ -1363,24 +1388,35 @@ VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* c
 
   const VkResult result = dev->down.CreateSwapchainKHR(dev->device, effective, allocator, swapchain);
 
-  if (result == VK_SUCCESS && swapchain && q.enabled && q.dump_frame != 0 &&
-      dev->down.GetSwapchainImagesKHR) {
-    uint32_t image_count = 0;
-    if (dev->down.GetSwapchainImagesKHR(dev->device, *swapchain, &image_count, nullptr) ==
-            VK_SUCCESS &&
-        image_count > 0) {
-      std::vector<VkImage> images(image_count);
-      if (dev->down.GetSwapchainImagesKHR(dev->device, *swapchain, &image_count, images.data()) ==
-          VK_SUCCESS) {
-        images.resize(image_count);
-        std::lock_guard<std::mutex> lock(g_swapchain_mutex);
-        SwapchainInfo info;
-        info.format = ci->imageFormat;
-        info.extent = ci->imageExtent;
-        info.usage = effective->imageUsage;
-        info.images = std::move(images);
-        g_swapchains[*swapchain] = std::move(info);
+  if (result == VK_SUCCESS && swapchain && q.enabled && q.dump_frame != 0) {
+    bool registered = false;
+    if (dev->down.GetSwapchainImagesKHR) {
+      uint32_t image_count = 0;
+      if (dev->down.GetSwapchainImagesKHR(dev->device, *swapchain, &image_count, nullptr) ==
+              VK_SUCCESS &&
+          image_count > 0) {
+        std::vector<VkImage> images(image_count);
+        if (dev->down.GetSwapchainImagesKHR(dev->device, *swapchain, &image_count,
+                                            images.data()) == VK_SUCCESS) {
+          images.resize(image_count);
+          std::lock_guard<std::mutex> lock(g_swapchain_mutex);
+          SwapchainInfo info;
+          info.format = ci->imageFormat;
+          info.extent = ci->imageExtent;
+          info.usage = effective->imageUsage;
+          info.images = std::move(images);
+          g_swapchains[*swapchain] = std::move(info);
+          registered = true;
+        }
       }
+    }
+    if (!registered && log_enabled()) {
+      std::string fields;
+      fields += "\"reason\":\"swapchain-registration-failed\"";
+      fields += ",\"format\":" + json_string(format_name(ci->imageFormat));
+      log_event("dump", "failed", fields);
+      log_line('W', "DUMP swapchain registration failed for format %s",
+               format_name(ci->imageFormat).c_str());
     }
   }
 

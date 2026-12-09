@@ -173,3 +173,33 @@ PVRMINE_SHADER_SWIZZLE=bgra PVRMINE_SWIZZLE_ALL=1 ./run-game
 ถ้า PPM เขียวตั้งแต่ต้น = ปัญหาอยู่ก่อน present (render target / NV12 / decode)
 
 รายละเอียดเพิ่มเติม: [M2-COLOR.md](M2-COLOR.md)
+
+---
+
+# อัปเดตผลทดสอบ M2 (log 17076, `bgra` + dump frame 300)
+
+| รายการ | ค่า |
+|---|---|
+| events | 38,783 ใน 137.2 วินาที |
+| presents | 1,862 |
+| ผลลัพธ์ไม่สำเร็จ | present `VK_SUBOPTIMAL_KHR` 1 ครั้ง ที่เหลือ SUCCESS |
+| shader สร้างสำเร็จ | 187/187 |
+
+1. **swizzle `bgra` สลับทั้งจอ** (ปุ่มชมพูกลายเป็นม่วง): signature เดิม
+   patch ไป 14 shader รวม shader ฉากเกม 389 KB และ MSAA resolve
+   เพราะ DXVK ใช้ `OpImageFetch`+shuffle ในการ sample texture ทั่วไป
+   → สรุปว่า swapchain หลักถูกต้องอยู่แล้ว ให้ปิด swizzle ไว้ (แก้
+   signature ใน 0.3.1 ให้แคบลง เหลือเฉพาะ present shader จริง 2 ตัว)
+2. **พื้นหลังเมนูเขียว `(0,77,0)` คงที่ทั้งผืน**: พื้นหลังเมนูคือวิดีโอ
+   2560x1440 เป็น NV12 ล้วน (69 รูป เริ่มวินาทีที่ 30.8) สมมติฐานหลักคือ
+   YCbCr conversion ของ PowerVR พัง (คืน luma ออกช่อง G, chroma หาย)
+   ทดสอบต่อ: `PVRMINE_MASK_EXT=VK_KHR_sampler_ycbcr_conversion`
+3. **frame dump ไม่ทำงานเลย**: 0 dump events ทุก log ไม่มีไฟล์
+   `frame-300.ppm` (โค้ดเดิม return เงียบไป logcat) — แก้ใน 0.3.1 ให้
+   emit `dump/failed` พร้อมเหตุผลลง JSONL
+4. **ตัวละครหญิงกลางฉากหาย**: log เดิมไม่มี draw/pipeline instrumentation
+   จึงบอกไม่ได้ว่า draw ถูกข้าม วาดโปร่งใส หรือ vertex พัง และ screenshot
+   21:46 นั้นรันพร้อม swizzle กว้างเกินไปด้วย ต้อง retest แบบไม่ใช้ swizzle
+   ก่อน แล้วเพิ่ม draw logging ใน M3
+
+แผนเต็ม: [M3-PLAN.md](M3-PLAN.md)

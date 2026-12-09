@@ -1,0 +1,175 @@
+# M3 plan — missing character and green video background
+
+## สรุปสั้น (Thai)
+
+ผลทดสอบ M2 (`v0.3.0-m2`, log `pvrmine-17076.jsonl`):
+
+- `PVRMINE_SHADER_SWIZZLE=bgra` ทำให้ทั้งจอสลับ R/B (ปุ่มชมพูกลายเป็นม่วง)
+  เพราะ signature เดิมกว้างเกินไป: patch ไป 14 shader ไม่ใช่เฉพาะ present
+  shader — รวม shader ฉากเกมขนาด 389 KB และ MSAA resolve shader
+  **แก้แล้วใน 0.3.1** (ดูหัวข้อ "M2.1 fixes" ข้างล่าง)
+- พื้นหลังเมนูที่ยังเขียว: วัด pixel ได้ `(0,77,0)` คงที่ทั้งบริเวณ
+  = ช่อง R/B เป็น 0 เหลือ G อย่างเดียว พื้นหลังเมนูคือวิดีโอ 2560x1440
+  (NV12 `G8_B8R8_2PLANE_420_UNORM` สร้างตั้งแต่วินาทีที่ 30.8)
+  สมมติฐานหลัก: YCbCr conversion ของ PowerVR พัง (คืนค่า luma ออกช่อง G)
+- ตัวละครปีศาจหญิงกลางฉากไม่แสดง: log ปัจจุบัน **ไม่มี draw call /
+  pipeline instrumentation** จึงพิสูจน์ไม่ได้ว่า draw ถูกข้าม, วาดแล้ว
+  โปร่งใส, หรือ vertex พัง — ต้องเพิ่มใน M3 ก่อน
+- frame dump ของ M2 ไม่เคยทำงาน: 0 dump events ทุก log, ไม่มีไฟล์
+  `frame-300.ppm` บนเครื่อง (path ส่วนใหญ่ return เงียบ ๆ ไป logcat)
+  **แก้แล้วใน 0.3.1** ให้ emit `dump/failed` พร้อมเหตุผลทุกครั้ง
+
+## Evidence from the M2 test run (`pvrmine-17076.jsonl`)
+
+| Item | Value |
+|---|---|
+| Runtime | 137.2 s, 38,783 events |
+| Presents | 1,862 (~13.6 fps incl. menus) |
+| Non-SUCCESS results | 1 present `VK_SUBOPTIMAL_KHR`, everything else SUCCESS |
+| Shader modules | 187 created, all `VK_SUCCESS` |
+| Swizzle applied | **14 unique hashes** (expected: 1–2) |
+| Swapchains | 3 × BGRA8/FIFO, `transferSrcAdded=true` |
+| Dump events | **0** |
+
+Screenshot pair (menu, same scene):
+
+| Shot | Binary/env | Menu background | Title colour |
+|---|---|---|---|
+| 21:17 | 0.2.0-m1 (30284) | flat `(0,77,0)` green | pink (correct) |
+| 21:46:11 | 0.3.0-m2 + `bgra` (17076) | black | violet (R/B swapped) |
+
+Measured with the PPM tooling: green-dominant pixels 22.13% → 0.03%,
+G-only 21.52% → 0.03%, black 56.3% → 77.7%. The swizzle test also proves
+the **swapchain main path is correct without intervention** — pink UI did
+not need any channel swap.
+
+Why the old signature misfired: DXVK emits `OpImageFetch` + `OpVectorShuffle`
+for ordinary texture samples in game pixel shaders (e.g. the 389,520-byte
+shader `0x8dbc795dcc42b156` fetches with `Lod` and shuffles `2 0 1`). Our old
+"fragment + fetch + one vec4 output" test therefore matched most of the
+game's lighting shaders plus the MSAA resolve meta shader
+(`0x6bfdca99d5e8578a`, multisampled image, `gl_FragCoord`/`gl_Layer`).
+
+## M2.1 fixes (v0.3.1-m2)
+
+1. **Tightened present-signature** in `spirv_swizzle_fragment_output`:
+   requires a PushConstant variable, 1–2 UniformConstant sampled-image
+   variables (non-MSAA, non-buffer dimension), no Uniform/StorageBuffer
+   resources, and only built-in fragment inputs. Verified on real modules:
+   the two DXVK present shaders (`0x06338e06016127a6`,
+   `0x6a5594164410d595`) still patch and pass `spirv-val`; the resolve
+   shader and the large game shaders are now rejected.
+2. **Frame dump now reports failures**: every early return in
+   `dump_swapchain_image` (and swapchain registration) emits
+   `{"cat":"dump","event":"failed","frame":N,"reason":"..."}` into the
+   JSONL, not just logcat. Next run will name the exact failing step.
+
+## Hypotheses for the remaining symptoms, ranked
+
+### A. Menu background green — broken NV12/YCbCr path (high confidence)
+
+- Menu background depends only on NV12 images at 2560x1440 (69 created,
+  first at rel. 30.8 s) — i.e. a background video.
+- Output is exactly `(0,77,0)` over the whole region: R and B are zero,
+  G is a constant — the signature of a YCbCr sampler returning luma in G
+  with chroma planes dropped, on the BXM-8-256 driver.
+- Everything else (UI sprites, 3D room, hands) renders correctly, so the
+  fault is specific to the two-plane/video path.
+
+Decisive experiment (existing knob, no new code):
+
+```bash
+PVRMINE_MASK_BDA=1 PVRMINE_PRESENT_MODE=fifo \
+PVRMINE_MASK_EXT=VK_KHR_sampler_ycbcr_conversion ./run-game
+```
+
+Masking the extension forces DXVK to sample the planes manually. If the
+menu background becomes correct, hypothesis A is confirmed.
+
+### B. Centre character missing — three candidates, need draw logging
+
+1. **Draw never issued or pipeline failed on PVR.** No pipeline-creation
+   instrumentation exists, so a `vkCreateGraphicsPipelines` failure (for
+   example shaders using features the driver accepts at module level but
+   rejects at pipeline level) would be invisible. Note the 21:46
+   gameplay shot was taken *with* the broad swizzle active, so part of
+   this symptom may be self-inflicted by M2.0.
+2. **Vertex skinning collapse.** The large vertex shaders (up to 83 KB,
+   `0xa1ff01491d4edd87` etc.) carry `SampledBuffer`, `DrawParameters`,
+   `ClipDistance`/`CullDistance` capabilities and four D3D cbuffers.
+   If bone-matrix reads (texel-buffer or cbuffer indexing on PVR)
+   produce zeros/NaNs only for the skinned mesh, its triangles
+   degenerate at the origin while the static room (same shader family,
+   skinning branch off) still renders.
+3. **Transparent-pass / alpha issue.** If the character is a blended
+   transparent quad or cutout material and its alpha channel or blend
+   state is mishandled, the mesh can be rasterised yet invisible.
+
+Step 0 of M3 is a clean baseline: retest **without** any swizzle and
+confirm with one screenshot + one log whether the character is still
+missing. That separates M2.0 side effects from the M1 symptom.
+
+## M3 implementation plan
+
+### M3.0 — baseline retest (no code)
+
+```bash
+PVRMINE_MASK_BDA=1 PVRMINE_PRESENT_MODE=fifo PVRMINE_DUMP_FRAME=300 ./run-game
+PVRMINE_MASK_BDA=1 PVRMINE_PRESENT_MODE=fifo \
+PVRMINE_MASK_EXT=VK_KHR_sampler_ycbcr_conversion ./run-game
+```
+
+Expected: no `shader-swizzle` events (0.3.1 signature), either a
+`dump/frame` event or a `dump/failed` event naming the reason, and a
+screenshot pair (menu + gameplay).
+
+### M3.1 — draw and pipeline instrumentation (`core/`)
+
+New hooks, shared by layer and proxy, on by default only while logging:
+
+- `vkCreateGraphicsPipelines` / `vkCreateComputePipelines`: log per-pipeline
+  result + stage shader hashes (map `VkShaderModule` → hash recorded at
+  `vkCreateShaderModule`). This alone reveals hypothesis B1 failures.
+- `vkCmdBindPipeline`: remember current graphics/compute pipeline per
+  command buffer (small map keyed by `VkCommandBuffer`).
+- `vkCmdDraw` / `vkCmdDrawIndexed` / `vkCmdDrawIndirect*` /
+  `vkCmdDispatch`: count per pipeline hash per submit; emit an aggregated
+  `draw` event per submit (counts + first vertex/instance ranges), not one
+  event per draw, to keep overhead bounded.
+- `vkCmdBindDescriptorSets` and `vkCmdPushConstants`: sampled logging
+  (first N per pipeline) — descriptor updates are where a zeroed bone
+  buffer would show up.
+- `vkCreateSampler`: decode `VkSamplerYcbcrConversionCreateInfo` from the
+  pNext chain (format, plane aspect locality, chroma location) and log it,
+  to pin down hypothesis A at the API level.
+
+Host tests: fake-Vulkan smoke coverage for the new entry points, plus a
+test that pipeline→shader-hash mapping survives module destruction order.
+
+### M3.2 — remedies after diagnosis
+
+- If A confirmed: keep the mask-ext experiment as the documented remedy;
+  optionally add `PVRMINE_FALLBACK_YCBCR_MANUAL=1` doing the same masking
+  internally with a clear log event.
+- If B1: identify the failing capability/feature in the pipeline log and
+  add a targeted mask (extension or feature bit) rather than a shader hack.
+- If B2: try disabling the specific feature implicated (e.g.
+  `shaderDrawParameters`, texel-buffer path) via the existing feature-mask
+  mechanism; consider a SPIR-V patch that replaces texel-buffer skinning
+  reads with uniform reads only if the data proves it.
+- If B3: dump the character's render target via the fixed frame dump and
+  compare centre pixels before/after present.
+
+### M3.3 — frame dump hardening
+
+- Accept a list (`PVRMINE_DUMP_FRAME=60,300,600`) so menu and gameplay are
+  captured in one run.
+- Dump also when the frame is submitted through a second swapchain, and
+  report the swapchain format actually dumped.
+
+## Non-goals
+
+- Changing `VkSwapchainCreateInfoKHR::imageFormat` behind DXVK's back
+  (breaks its image views) — unchanged from M2.
+- Any default-on behaviour change: all M3 logging stays behind the
+  existing log switches, and `PVRMINE_DISABLE=1` remains fully inert.

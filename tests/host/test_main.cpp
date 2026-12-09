@@ -357,7 +357,7 @@ void test_m2_helpers() {
   check(keep_surface_format(disabled, VK_FORMAT_B8G8R8A8_UNORM), "disabled keeps every format");
 }
 
-std::vector<uint32_t> make_fragment_spirv(bool with_fetch) {
+std::vector<uint32_t> make_fragment_spirv(bool with_fetch, bool msaa_image = false) {
   std::vector<uint32_t> words = {0x07230203, 0x00010000, 0, 20, 0};
   auto ins = [&](uint16_t op, std::initializer_list<uint32_t> operands) {
     words.push_back((static_cast<uint32_t>(operands.size() + 1) << 16) | op);
@@ -372,6 +372,14 @@ std::vector<uint32_t> make_fragment_spirv(bool with_fetch) {
   ins(23, {2, 1, 4});                                  // OpTypeVector %2 %1 4
   ins(32, {3, 3, 2});                                  // OpTypePointer %3 Output %2
   ins(59, {3, 6, 3});                                  // OpVariable %3 %6 Output
+  // Sampled image (%10 image, %11 sampled image, %13 UniformConstant var) so
+  // the module has the minimal present-blitter resource footprint.
+  ins(25, {10, 1, 2, 0, 0, msaa_image ? 1u : 0u, 1, 0});  // OpTypeImage(MS flag)
+  ins(27, {11, 10});                                   // OpTypeSampledImage
+  ins(32, {12, 0, 11});                                // OpTypePointer UniformConstant
+  ins(59, {12, 13, 0});                                // OpVariable UniformConstant
+  ins(32, {14, 9, 1});                                 // OpTypePointer PushConstant float
+  ins(59, {14, 15, 9});                                // OpVariable PushConstant
   ins(33, {5, 4});                                     // OpTypeFunction %5 %4
   ins(54, {4, 7, 0, 5});                               // OpFunction %4 %7 None %5
   ins(248, {8});                                       // OpLabel %8
@@ -411,6 +419,13 @@ void test_spirv_swizzle() {
   SpirvSwizzleResult forced =
       spirv_swizzle_fragment_output(plain.data(), plain.size() * sizeof(uint32_t), bgra, false);
   check(forced.changed, "forced swizzle patches plain fragment shader");
+
+  // An MSAA resolve shader (multisampled image) must not look present-like.
+  std::vector<uint32_t> resolve = make_fragment_spirv(true, true);
+  SpirvSwizzleResult msaa =
+      spirv_swizzle_fragment_output(resolve.data(), resolve.size() * sizeof(uint32_t), bgra, true);
+  check(!msaa.present_like, "MSAA resolve shader is not present-like");
+  check(!msaa.changed, "signature check rejects MSAA resolve shader");
 
   std::vector<uint32_t> bad = {0, 0, 0, 0, 0};
   SpirvSwizzleResult invalid =

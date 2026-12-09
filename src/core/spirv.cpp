@@ -299,6 +299,21 @@ SpirvSwizzleResult spirv_swizzle_fragment_output(const void* data, size_t size,
   std::unordered_map<uint32_t, int32_t> builtins;
   std::vector<std::pair<uint32_t, uint32_t>> output_candidates;  // var, pointee
 
+  // Present-signature fingerprint data. The DXVK present blit shader has a
+  // very small resource footprint: one PushConstant block, one (or two, with
+  // the gamma LUT) UniformConstant sampled images, no other buffers/images,
+  // and only built-in fragment inputs. Game pixel shaders sampled with
+  // OpImageFetch look superficially similar but declare many Uniform/Storage
+  // resources and varying inputs, so they must not match.
+  std::unordered_map<uint32_t, uint32_t> image_dim;       // image type -> Dim
+  std::unordered_map<uint32_t, bool> image_ms;            // image type -> MS
+  std::unordered_map<uint32_t, uint32_t> sampled_image;   // sampled-image type -> image type
+  bool has_push_constant = false;
+  bool has_other_resources = false;
+  bool has_nonbuiltin_input = false;
+  bool has_ms_image = false;
+  uint32_t sampled_image_vars = 0;
+
   bool fragment = false;
   bool has_fetch = false;
   uint32_t float_type = 0;
@@ -337,14 +352,49 @@ SpirvSwizzleResult spirv_swizzle_fragment_output(const void* data, size_t size,
       case kSwzOpTypePointer:
         if (wc >= 4) pointers[w[1]] = SwzPointer{w[2], w[3]};
         break;
-      case kSwzOpVariable:
-        if (wc >= 4 && w[3] == kSwzStorageOutput) {
-          auto ptr = pointers.find(w[1]);
-          if (ptr != pointers.end() && vec4_type != 0 && ptr->second.pointee == vec4_type) {
-            output_candidates.emplace_back(w[2], ptr->second.pointee);
-          }
+      case 25:  // OpTypeImage: result sampledType Dim Depth Arrayed MS Sampled [Format]
+        if (wc >= 8) {
+          image_dim[w[1]] = w[3];
+          image_ms[w[1]] = w[6] != 0;
         }
         break;
+      case 27:  // OpTypeSampledImage: result imageType
+        if (wc >= 3) sampled_image[w[1]] = w[2];
+        break;
+      case kSwzOpVariable: {
+        if (wc < 4) break;
+        const uint32_t storage = w[3];
+        const uint32_t var_id = w[2];
+        uint32_t pointee = 0;
+        const auto ptr = pointers.find(w[1]);
+        if (ptr != pointers.end()) pointee = ptr->second.pointee;
+        if (storage == kSwzStorageOutput) {
+          if (ptr != pointers.end() && vec4_type != 0 && ptr->second.pointee == vec4_type) {
+            output_candidates.emplace_back(var_id, ptr->second.pointee);
+          }
+        } else if (storage == 9) {  // PushConstant
+          has_push_constant = true;
+        } else if (storage == 0) {  // UniformConstant: sampled image?
+          uint32_t image_type = 0;
+          const auto si = sampled_image.find(pointee);
+          if (si != sampled_image.end()) image_type = si->second;
+          if (image_type == 0 && image_dim.find(pointee) != image_dim.end()) {
+            image_type = pointee;
+          }
+          if (image_type != 0 && image_dim[image_type] != 6 /* Buffer/texel */) {
+            ++sampled_image_vars;
+            const auto ms = image_ms.find(image_type);
+            if (ms != image_ms.end() && ms->second) has_ms_image = true;
+          } else {
+            has_other_resources = true;
+          }
+        } else if (storage == 2 || storage == 12) {  // Uniform / StorageBuffer
+          has_other_resources = true;
+        } else if (storage == 1) {  // Input: only built-ins in the present shader
+          if (builtins.find(var_id) == builtins.end()) has_nonbuiltin_input = true;
+        }
+        break;
+      }
       case kSwzOpImageFetch:
         has_fetch = true;
         break;
@@ -354,7 +404,9 @@ SpirvSwizzleResult spirv_swizzle_fragment_output(const void* data, size_t size,
     cursor += wc;
   }
 
-  out.present_like = fragment && has_fetch && output_candidates.size() == 1;
+  out.present_like = fragment && has_fetch && output_candidates.size() == 1 && has_push_constant &&
+                     sampled_image_vars >= 1 && sampled_image_vars <= 2 && !has_other_resources &&
+                     !has_nonbuiltin_input && !has_ms_image;
 
   // Keep only the first colour output. MRT attachments other than location 0
   // are game rendering targets, not the presented image.

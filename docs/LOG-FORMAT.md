@@ -156,7 +156,15 @@ the last `begin` without an `end` identifies the failing submit.
 {"cat":"dump","event":"frame","frame":300,"path":".../frame-300.ppm",
  "format":"VK_FORMAT_B8G8R8A8_UNORM","width":800,"height":600,
  "avgR":16,"avgG":80,"avgB":16,"greenHeavy":true,"written":true}
+{"cat":"dump","event":"failed","frame":300,"reason":"swapchain-not-registered"}
 ```
+
+`dump`/`failed` is emitted on every failure branch of the frame dump
+(registration, format, usage, memory type, command setup), so a broken
+dump is diagnosable from the JSONL alone. `reason` values include
+`swapchain-not-registered`, `unsupported-format:<fmt>`,
+`missing-transfer-src-usage`, `no-host-visible-coherent-memory-type`
+and `command-setup-submit-or-map-failed`.
 
 ## Environment controls
 

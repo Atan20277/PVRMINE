@@ -126,7 +126,7 @@ jobs:
           cp docs/*.md "$STAGE/docs/"
           cp tests/shaders/minimal.frag.spvasm "$STAGE/docs/"
           printf 'version=%s\ncommit=%s\nbuilt=%s\nabi=arm64-v8a\n' \
-            "0.3.0-m2" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
+            "0.3.1-m2" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
           (cd "$STAGE" && sha256sum ./*.so scripts/* > SHA256SUMS.txt)
           chmod +x "$STAGE/scripts/install-proxy.sh" "$STAGE/scripts/uninstall-proxy.sh"
           tar -C dist -czf "dist/$PVRMINE_ARTIFACT.tar.gz" pvrmine-arm64-v8a

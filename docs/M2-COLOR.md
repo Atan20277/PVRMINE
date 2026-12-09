@@ -44,6 +44,15 @@ so the corruption is present in the final composited image.
 | `PVRMINE_DUMP_FRAME` | `0` | Dump the presented image for this 1-based present index to `<logdir>/frame-N.ppm`. |
 | `PVRMINE_DUMP_ADD_TRANSFER` | `1` | Add `VK_IMAGE_USAGE_TRANSFER_SRC_BIT` to the swapchain when it is supported, which the dump needs. |
 
+> **0.3.1 corrections.** The original present-signature test was too broad:
+> on-device testing showed DXVK game pixel shaders also use `OpImageFetch`
+> (with `OpVectorShuffle`), so `bgra` patched 14 shaders and swapped the
+> whole image. The signature now additionally requires a PushConstant
+> block, 1–2 non-MSAA sampled images, no other resources, and only
+> built-in inputs. Frame-dump failures now emit a `dump`/`failed` JSON
+> event with a reason instead of only a logcat line. See
+> [M3-PLAN.md](M3-PLAN.md).
+
 ## Recommended experiments
 
 Run one change at a time and compare screenshots plus the `quirk` records.
