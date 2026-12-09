@@ -1105,6 +1105,12 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
              static_cast<unsigned long long>(present_index), format_name(info.format).c_str());
     return;
   }
+  if (!(info.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+    log_line('W', "DUMP frame=%llu skipped: swapchain lacks TRANSFER_SRC (set "
+                   "PVRMINE_DUMP_ADD_TRANSFER=1 before creation)",
+             static_cast<unsigned long long>(present_index));
+    return;
+  }
   if (image_index >= info.images.size()) return;
   const uint32_t width = info.extent.width;
   const uint32_t height = info.extent.height;
