@@ -203,3 +203,33 @@ PVRMINE_SHADER_SWIZZLE=bgra PVRMINE_SWIZZLE_ALL=1 ./run-game
    ก่อน แล้วเพิ่ม draw logging ใน M3
 
 แผนเต็ม: [M3-PLAN.md](M3-PLAN.md)
+
+---
+
+# อัปเดต M3 — ผลทดสอบ 0.3.1 (log 16547) และสิ่งที่ลงมือแล้ว
+
+ทดสอบด้วย swizzle ปิด + `PVRMINE_MASK_EXT=VK_KHR_sampler_ycbcr_conversion`
++ `PVRMINE_DUMP_FRAME=300` (38k events, presents 1,879):
+
+- mask extension ทำงานจริง (141 → 140) แต่**พื้นหลังเมนูยังเขียวและตัวละคร
+  ยังหายเหมือนเดิม** → ตัดสมมติฐาน YCbCr sampler ออกได้ (DXVK น่าจะ sample
+  แยก plane เอง)
+- ตัวละครหายทั้งที่ปิด swizzle แล้ว = อาการเดิมตั้งแต่ M1 ไม่ใช่ผลข้างเคียง M2
+- dump พลาดด้วยเหตุผลที่เห็นชัดใน log แล้ว: `swapchain-not-registered`
+  เจอต้นตอ 2 จุดในโค้ด: (1) device destroy ตัวใดตัวหนึ่งล้าง registry
+  swapchain ทั้งหมด (DXVK สร้างหลาย device) (2) ตัวนับเฟรมแยกตาม device
+  ทำให้ "frame 300" ยิงคนละเวลา — แก้ทั้งคู่ใน M3 แล้ว (global counter +
+  ไม่ล้าง registry + lazy registration)
+
+M3.1 ที่ลงมือแล้ว (v0.4.0-m3):
+
+- hook สร้าง pipeline: เห็นทันทีว่า pipeline ไหน FAILED และใช้ shader
+  hash ไหนในแต่ละ stage
+- hook draw ทุกแบบ: สรุปจำนวน draw/index/dispatch ต่อ pipeline ทุก present
+  พร้อม descriptor set และ push constant ล่าสุดของ draw นั้น
+- hook สร้าง sampler: log ถ้ามี YCbCr conversion จริง
+- fallback ใหม่ `PVRMINE_MASK_FEATURES=shaderDrawParameters,shaderClipDistance`
+  ซ่อน feature bit ที่ระบุ เพื่อบังคับ DXVK เลือก shader variant สำรอง
+
+รอบหน้าให้ส่ง log ชุดนี้กลับมา แล้วจะชี้ได้ว่าตัวละครตายที่ pipeline FAILED,
+draw เป็นศูนย์, หรือ vertex พังจาก skinning ครับ

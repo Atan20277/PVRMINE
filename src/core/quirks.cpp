@@ -279,4 +279,12 @@ bool is_extension_masked(const Quirks& q, const char* name) {
   return false;
 }
 
+bool is_feature_masked(const Quirks& q, const char* name) {
+  if (!q.enabled || !name) return false;
+  for (const auto& masked : q.mask_features) {
+    if (masked == name) return true;
+  }
+  return false;
+}
+
 }  // namespace pvrmine

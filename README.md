@@ -56,6 +56,8 @@ Hooks in M1 (M0 recorder plus capability shaping):
 - `vkEnumerateDeviceExtensionProperties` (synthetic `VK_EXT_memory_budget`, M2 masking)
 - `vkGetPhysicalDeviceSurfaceFormatsKHR` / `Formats2KHR` (M2 format shaping)
 - `vkCreateShaderModule` M2 output swizzle, `vkDestroySwapchainKHR` bookkeeping
+- M3: pipeline creation (stage shader hashes), draw/dispatch aggregation,
+  descriptor-set/push-constant tracking, YCbCr sampler logging
 
 At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
 physical device: name, driver, limits, features (1.0 through 1.3), extensions,
@@ -162,6 +164,9 @@ See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
 | `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide (e.g. `VK_KHR_synchronization2`). |
 | `PVRMINE_DUMP_FRAME` | `0` | M2: dump this 1-based presented frame to `<logdir>/frame-N.ppm`. |
 | `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` to the swapchain when dumping is enabled. |
+| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes. |
+| `PVRMINE_LOG_DRAWS` | `1` | M3: per-pipeline draw summary on present. |
+| `PVRMINE_MASK_FEATURES` | unset | M3: hide named feature bits, e.g. `shaderDrawParameters,shaderClipDistance`. |
 
 ---
 

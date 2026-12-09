@@ -19,7 +19,7 @@ human summary; JSONL is the source of truth for `tools/analyze.py`.
 |---|---|---|
 | `ts` | number | Unix milliseconds. |
 | `pid`, `tid` | number | Process/thread id. |
-| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`, `quirk`. |
+| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`, `quirk`, `pipeline`, `draw`, `sampler`, `dump`. |
 | `event` | string | Event name inside the category. |
 
 ## Events
@@ -166,6 +166,40 @@ dump is diagnosable from the JSONL alone. `reason` values include
 `missing-transfer-src-usage`, `no-host-visible-coherent-memory-type`
 and `command-setup-submit-or-map-failed`.
 
+### `pipeline` / `create` and `draw` / `summary` (M3)
+
+```json
+{"cat":"pipeline","event":"create","pipeline":"0x00005555...",
+ "bindPoint":"GRAPHICS","stages":{"vertex":"0x...","fragment":"0x..."},
+ "result":"SUCCESS"}
+{"cat":"draw","event":"summary","pipeline":"0x00005555...","bindPoint":"GRAPHICS",
+ "stages":{"vertex":"0x...","fragment":"0x..."},
+ "draws":12,"indexedDraws":34,"vertices":1024,"indices":4096,"dispatches":0,
+ "lastVertexCount":0,"lastIndexCount":120,"lastInstanceCount":1,
+ "lastFirstInstance":0,"lastPushSize":128,
+ "lastSets":["0x..."]}
+```
+
+`pipeline`/`create` records every pipeline with the SPIR-V hashes of its
+stages (looked up from the module registry). `draw`/`summary` is flushed
+once per present with the per-pipeline draw/index/dispatch counters
+accumulated since the previous present, plus the last draw parameters,
+push-constant size and bound descriptor sets. A pipeline whose create
+result is `FAILED` never draws — that is the first thing to check for a
+missing object.
+
+### `sampler` / `ycbcr-create` (M3)
+
+```json
+{"cat":"sampler","event":"ycbcr-create","format":"VK_FORMAT_G8_B8R8_2PLANE_420_UNORM",
+ "ycbcrModel":0,"ycbcrRange":0,"componentR":0,"componentG":1,"componentB":2,
+ "componentA":3,"xChromaOffset":1,"yChromaOffset":1,"chromaFilter":0,
+ "forceExplicitReconstruction":false}
+```
+
+Emitted only when a sampler is created with a
+`VkSamplerYcbcrConversionCreateInfo` in its pNext chain.
+
 ## Environment controls
 
 | Variable | Default | Notes |
@@ -188,6 +222,9 @@ and `command-setup-submit-or-map-failed`.
 | `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide. |
 | `PVRMINE_DUMP_FRAME` | `0` | M2: dump presented frame N to `frame-N.ppm`. |
 | `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` usage for the dump. |
+| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes. |
+| `PVRMINE_LOG_DRAWS` | `1` | M3: aggregate draw counters per pipeline, flushed on present. |
+| `PVRMINE_MASK_FEATURES` | unset | M3: comma-separated feature field names to hide, e.g. `shaderDrawParameters,shaderClipDistance`. |
 
 ## Size expectations
 

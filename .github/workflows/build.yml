@@ -126,7 +126,7 @@ jobs:
           cp docs/*.md "$STAGE/docs/"
           cp tests/shaders/minimal.frag.spvasm "$STAGE/docs/"
           printf 'version=%s\ncommit=%s\nbuilt=%s\nabi=arm64-v8a\n' \
-            "0.3.1-m2" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
+            "0.4.0-m3" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
           (cd "$STAGE" && sha256sum ./*.so scripts/* > SHA256SUMS.txt)
           chmod +x "$STAGE/scripts/install-proxy.sh" "$STAGE/scripts/uninstall-proxy.sh"
           tar -C dist -czf "dist/$PVRMINE_ARTIFACT.tar.gz" pvrmine-arm64-v8a
@@ -168,23 +168,24 @@ jobs:
           name: PVRMINE ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            M2: colour and swapchain diagnostics for PowerVR BXM-8-256.
+            M3: pipeline/draw instrumentation for PowerVR BXM-8-256.
 
-            - M1 recorder and capability shaping (clamp limits, synthetic
-              `VK_EXT_memory_budget`, optional BDA mask and present mode).
-            - M2 surface-format shaping via `vkGetPhysicalDeviceSurfaceFormats*`
-              (`PVRMINE_SURFACE_FORMAT`, `PVRMINE_SURFACE_FORMAT_HIDE`).
-            - M2 SPIR-V fragment-output swizzle
-              (`PVRMINE_SHADER_SWIZZLE=bgra`, optional hash / all-shaders mode),
-              validated with `spirv-val` on the DXVK present shader.
-            - M2 device-extension masking (`PVRMINE_MASK_EXT`).
-            - M2 one-shot presented-frame dump to PPM
-              (`PVRMINE_DUMP_FRAME=N`) with RGB/greenness statistics.
-            - All M2 knobs default off; `PVRMINE_DISABLE=1` stays inert.
+            - Logs pipeline creation with per-stage SPIR-V hashes and result
+              codes (a FAILED pipeline that never draws is now visible).
+            - Aggregates draws/dispatches per pipeline (vertices, indices,
+              last draw parameters, descriptor sets, push-constant size),
+              flushed as `draw/summary` on every present.
+            - Logs YCbCr sampler creation when present.
+            - New fallback lever `PVRMINE_MASK_FEATURES` hides named feature
+              bits to force DXVK shader-variant fallbacks.
+            - Frame dump fixes: global present counter, swapchain registry
+              no longer cleared on device destroy, lazy registration.
+            - Carries M2 colour knobs and the tightened swizzle signature;
+              `PVRMINE_DISABLE=1` stays inert.
 
             Artifacts are arm64-v8a, built with NDK r27c, 16 KB page aligned.
-            See `docs/INSTALL-PROXY.md`, `docs/M1-QUIRKS.md` and
-            `docs/M2-COLOR.md`.
+            See `docs/INSTALL-PROXY.md`, `docs/M2-COLOR.md` and
+            `docs/M3-PLAN.md`.
           files: |
             release/pvrmine-arm64-v8a.zip
             release/pvrmine-arm64-v8a.tar.gz

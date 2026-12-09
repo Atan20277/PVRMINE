@@ -46,6 +46,18 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit2(VkQueue, uint32_t, const VkSub
 VKAPI_ATTR VkResult VKAPI_CALL proxy_QueuePresentKHR(VkQueue, const VkPresentInfoKHR*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
 VKAPI_ATTR void VKAPI_CALL proxy_DestroySwapchainKHR(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateGraphicsPipelines(VkDevice, VkPipelineCache, uint32_t, const VkGraphicsPipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateComputePipelines(VkDevice, VkPipelineCache, uint32_t, const VkComputePipelineCreateInfo*, const VkAllocationCallbacks*, VkPipeline*);
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyPipeline(VkDevice, VkPipeline, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDraw(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndexed(VkCommandBuffer, uint32_t, uint32_t, uint32_t, int32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndexedIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDispatch(VkCommandBuffer, uint32_t, uint32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t, const void*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSampler(VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*);
@@ -112,6 +124,22 @@ const Entry kDeviceEntries[] = {
     {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueuePresentKHR)},
     {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateSwapchainKHR)},
     {"vkDestroySwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroySwapchainKHR)},
+    {"vkCreateGraphicsPipelines",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateGraphicsPipelines)},
+    {"vkCreateComputePipelines",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateComputePipelines)},
+    {"vkDestroyPipeline", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroyPipeline)},
+    {"vkCmdBindPipeline", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdBindPipeline)},
+    {"vkCmdDraw", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdDraw)},
+    {"vkCmdDrawIndexed", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdDrawIndexed)},
+    {"vkCmdDrawIndirect", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdDrawIndirect)},
+    {"vkCmdDrawIndexedIndirect",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdDrawIndexedIndirect)},
+    {"vkCmdDispatch", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdDispatch)},
+    {"vkCmdBindDescriptorSets",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdBindDescriptorSets)},
+    {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdPushConstants)},
+    {"vkCreateSampler", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateSampler)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_FreeMemory)},
 };
@@ -480,6 +508,92 @@ VKAPI_ATTR void VKAPI_CALL proxy_DestroySwapchainKHR(
   DeviceCtx* ctx = device_for(device);
   if (ctx) hook_destroy_swapchain(ctx, swapchain, allocator);
 }
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateGraphicsPipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
+    VkPipeline* pipelines) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_graphics_pipelines(ctx, cache, count, infos, allocator, pipelines);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateComputePipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
+    VkPipeline* pipelines) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_compute_pipelines(ctx, cache, count, infos, allocator, pipelines);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyPipeline(VkDevice device, VkPipeline pipeline,
+                                                 const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_pipeline(ctx, pipeline, allocator);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindPipeline(VkCommandBuffer cmd,
+                                                 VkPipelineBindPoint bind_point,
+                                                 VkPipeline pipeline) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_bind_pipeline(ctx, cmd, bind_point, pipeline);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDraw(VkCommandBuffer cmd, uint32_t vertex_count,
+                                         uint32_t instance_count, uint32_t first_vertex,
+                                         uint32_t first_instance) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_draw(ctx, cmd, vertex_count, instance_count, first_vertex, first_instance);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndexed(VkCommandBuffer cmd, uint32_t index_count,
+                                                uint32_t instance_count, uint32_t first_index,
+                                                int32_t vertex_offset, uint32_t first_instance) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_draw_indexed(ctx, cmd, index_count, instance_count, first_index, vertex_offset,
+                          first_instance);
+  }
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndirect(VkCommandBuffer cmd, VkBuffer buffer,
+                                                 VkDeviceSize offset, uint32_t draw_count,
+                                                 uint32_t stride) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_draw_indirect(ctx, cmd, buffer, offset, draw_count, stride);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDrawIndexedIndirect(VkCommandBuffer cmd, VkBuffer buffer,
+                                                        VkDeviceSize offset, uint32_t draw_count,
+                                                        uint32_t stride) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_draw_indexed_indirect(ctx, cmd, buffer, offset, draw_count, stride);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdDispatch(VkCommandBuffer cmd, uint32_t group_count_x,
+                                             uint32_t group_count_y, uint32_t group_count_z) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_dispatch(ctx, cmd, group_count_x, group_count_y, group_count_z);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindDescriptorSets(VkCommandBuffer cmd,
+                                                       VkPipelineBindPoint bind_point,
+                                                       VkPipelineLayout layout, uint32_t first_set,
+                                                       uint32_t descriptor_set_count,
+                                                       const VkDescriptorSet* descriptor_sets,
+                                                       uint32_t dynamic_offset_count,
+                                                       const uint32_t* dynamic_offsets) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_bind_descriptor_sets(ctx, cmd, bind_point, layout, first_set, descriptor_set_count,
+                                  descriptor_sets, dynamic_offset_count, dynamic_offsets);
+  }
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPushConstants(VkCommandBuffer cmd, VkPipelineLayout layout,
+                                                  VkShaderStageFlags stage_flags, uint32_t offset,
+                                                  uint32_t size, const void* values) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_push_constants(ctx, cmd, layout, stage_flags, offset, size, values);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSampler(VkDevice device,
+                                                   const VkSamplerCreateInfo* ci,
+                                                   const VkAllocationCallbacks* allocator,
+                                                   VkSampler* sampler) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_sampler(ctx, ci, allocator, sampler);
+}
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,
                                                     const VkAllocationCallbacks* allocator,
@@ -534,6 +648,78 @@ PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer 
 PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2KHR(VkCommandBuffer cmd,
                                                                    const VkDependencyInfo* info) {
   proxy_CmdPipelineBarrier2(cmd, info);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkGraphicsPipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
+    VkPipeline* pipelines) {
+  return proxy_CreateGraphicsPipelines(device, cache, count, infos, allocator, pipelines);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateComputePipelines(
+    VkDevice device, VkPipelineCache cache, uint32_t count,
+    const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
+    VkPipeline* pipelines) {
+  return proxy_CreateComputePipelines(device, cache, count, infos, allocator, pipelines);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyPipeline(VkDevice device, VkPipeline pipeline,
+                                                           const VkAllocationCallbacks* allocator) {
+  proxy_DestroyPipeline(device, pipeline, allocator);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdBindPipeline(VkCommandBuffer cmd,
+                                                           VkPipelineBindPoint bind_point,
+                                                           VkPipeline pipeline) {
+  proxy_CmdBindPipeline(cmd, bind_point, pipeline);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdDraw(VkCommandBuffer cmd, uint32_t vertex_count,
+                                                    uint32_t instance_count, uint32_t first_vertex,
+                                                    uint32_t first_instance) {
+  proxy_CmdDraw(cmd, vertex_count, instance_count, first_vertex, first_instance);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexed(VkCommandBuffer cmd,
+                                                           uint32_t index_count,
+                                                           uint32_t instance_count,
+                                                           uint32_t first_index,
+                                                           int32_t vertex_offset,
+                                                           uint32_t first_instance) {
+  proxy_CmdDrawIndexed(cmd, index_count, instance_count, first_index, vertex_offset,
+                       first_instance);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndirect(VkCommandBuffer cmd, VkBuffer buffer,
+                                                           VkDeviceSize offset, uint32_t draw_count,
+                                                           uint32_t stride) {
+  proxy_CmdDrawIndirect(cmd, buffer, offset, draw_count, stride);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdDrawIndexedIndirect(VkCommandBuffer cmd,
+                                                                  VkBuffer buffer,
+                                                                  VkDeviceSize offset,
+                                                                  uint32_t draw_count,
+                                                                  uint32_t stride) {
+  proxy_CmdDrawIndexedIndirect(cmd, buffer, offset, draw_count, stride);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdDispatch(VkCommandBuffer cmd, uint32_t group_count_x,
+                                                        uint32_t group_count_y,
+                                                        uint32_t group_count_z) {
+  proxy_CmdDispatch(cmd, group_count_x, group_count_y, group_count_z);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdBindDescriptorSets(
+    VkCommandBuffer cmd, VkPipelineBindPoint bind_point, VkPipelineLayout layout,
+    uint32_t first_set, uint32_t descriptor_set_count, const VkDescriptorSet* descriptor_sets,
+    uint32_t dynamic_offset_count, const uint32_t* dynamic_offsets) {
+  proxy_CmdBindDescriptorSets(cmd, bind_point, layout, first_set, descriptor_set_count,
+                              descriptor_sets, dynamic_offset_count, dynamic_offsets);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPushConstants(VkCommandBuffer cmd,
+                                                            VkPipelineLayout layout,
+                                                            VkShaderStageFlags stage_flags,
+                                                            uint32_t offset, uint32_t size,
+                                                            const void* values) {
+  proxy_CmdPushConstants(cmd, layout, stage_flags, offset, size, values);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(VkDevice device,
+                                                             const VkSamplerCreateInfo* ci,
+                                                             const VkAllocationCallbacks* allocator,
+                                                             VkSampler* sampler) {
+  return proxy_CreateSampler(device, ci, allocator, sampler);
 }
 PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t count,
                                                             const VkSubmitInfo* submits,

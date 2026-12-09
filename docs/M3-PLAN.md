@@ -173,3 +173,57 @@ test that pipeline→shader-hash mapping survives module destruction order.
   (breaks its image views) — unchanged from M2.
 - Any default-on behaviour change: all M3 logging stays behind the
   existing log switches, and `PVRMINE_DISABLE=1` remains fully inert.
+
+---
+
+## On-device results and M3.1 status (v0.4.0-m3)
+
+Test run `pvrmine-16547.jsonl` (0.3.1-m2, swizzle OFF,
+`PVRMINE_MASK_EXT=VK_KHR_sampler_ycbcr_conversion`, `PVRMINE_DUMP_FRAME=300`):
+
+- Mask applied correctly (`141 -> 140` extensions), yet the menu
+  background stayed green and the centre character stayed missing.
+  **The YCbCr-sampler hypothesis (A) is therefore rejected** as the
+  (sole) cause: either DXVK samples NV12 planes manually, or the fault
+  is in plane-view sampling itself. M3's `sampler/ycbcr-create` logging
+  will show whether YCbCr samplers are created at all.
+- Character still missing **without swizzle** — the missing character is
+  an M1 symptom, not an M2 side effect. Hypotheses B1–B3 remain.
+- Frame dump failed twice with `swapchain-not-registered` (now visible
+  thanks to M2.1). Root causes found in code:
+  1. `hook_on_device_destroy` cleared the whole swapchain registry;
+     DXVK creates/destroys several devices, so the visible swapchain
+     was forgotten. Fixed: never clear on device destroy.
+  2. The dump trigger used per-device present counters, so "frame 300"
+     fired at unrelated times on different devices. Fixed: one global
+     present counter (`globalIndex` in present events).
+  3. Added lazy registration at dump time using the most recent
+     swapchain's format/extent as fallback.
+
+### M3.1 implemented in v0.4.0-m3
+
+- `vkCreateGraphicsPipelines` / `vkCreateComputePipelines` /
+  `vkDestroyPipeline` hooks: per-pipeline `pipeline/create` events with
+  stage shader hashes (module registry filled at `vkCreateShaderModule`)
+  and the real result code — a `FAILED` pipeline that never draws is now
+  directly visible.
+- `vkCmdBindPipeline`, `vkCmdDraw`, `vkCmdDrawIndexed`,
+  `vkCmdDrawIndirect`, `vkCmdDrawIndexedIndirect`, `vkCmdDispatch`:
+  aggregated per pipeline and flushed as `draw/summary` on every present
+  (draws, indexed draws, dispatches, vertices, indices, workgroups,
+  last draw parameters).
+- `vkCmdBindDescriptorSets` / `vkCmdPushConstants` tracked per command
+  buffer and attached to the summary (`lastSets`, `lastPushSize`) — the
+  place a zeroed bone buffer would show up.
+- `vkCreateSampler`: logs `sampler/ycbcr-create` when a
+  `VkSamplerYcbcrConversionCreateInfo` is present.
+- Fallback lever `PVRMINE_MASK_FEATURES=shaderDrawParameters,shaderClipDistance,...`
+  hides named feature bits in `vkGetPhysicalDeviceFeatures2` (core,
+  Vulkan 1.1, 1.2 and draw-parameters structs), forcing DXVK shader
+  variant fallbacks. Gated by `PVRMINE_LOG_PIPELINES` / `PVRMINE_LOG_DRAWS`.
+
+Next on-device run (see M3.0 commands) should be analysed by: pipelines
+with `FAILED` creates, pipelines with stage hashes matching the large
+skinning vertex shaders (`0xa1ff01491d4edd87` etc.) and whether their
+draw summaries are zero in gameplay frames, and any `sampler/ycbcr-create`
+events at all.

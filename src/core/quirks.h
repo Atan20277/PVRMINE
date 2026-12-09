@@ -53,6 +53,17 @@ struct Quirks {
   // PPM file. 0 disables the dump and leaves swapchain usage untouched.
   uint32_t dump_frame = 0;
   bool dump_add_transfer = true;
+
+  // M3: draw/pipeline instrumentation. Draw summaries are aggregated per
+  // pipeline and flushed on present, so overhead stays bounded.
+  bool log_pipelines = true;
+  bool log_draws = true;
+
+  // M3: device features (by Vulkan field name) hidden from
+  // vkGetPhysicalDeviceFeatures2, e.g. "shaderDrawParameters,shaderClipDistance".
+  // DXVK picks shader variants from these bits, so masking one is a reversible
+  // way to force a fallback variant.
+  std::vector<std::string> mask_features;
 };
 
 // Parsed once from PVRMINE_* environment variables.
@@ -109,6 +120,7 @@ bool keep_surface_format(const Quirks& q, VkFormat format);
 // True for the explicitly requested format or its sRGB/non-sRGB counterpart.
 bool surface_format_is_preferred(const Quirks& q, VkFormat format);
 bool is_extension_masked(const Quirks& q, const char* name);
+bool is_feature_masked(const Quirks& q, const char* name);
 
 }  // namespace pvrmine
 
@@ -200,6 +212,28 @@ inline Quirks load_quirks() {
     if (end && end != frame) q.dump_frame = static_cast<uint32_t>(value);
   }
   q.dump_add_transfer = env_flag_or("PVRMINE_DUMP_ADD_TRANSFER", true);
+
+  q.log_pipelines = env_flag_or("PVRMINE_LOG_PIPELINES", true);
+  q.log_draws = env_flag_or("PVRMINE_LOG_DRAWS", true);
+
+  if (const char* masked = std::getenv("PVRMINE_MASK_FEATURES")) {
+    std::string list(masked);
+    size_t start = 0;
+    while (start <= list.size()) {
+      const size_t comma = list.find(',', start);
+      std::string item = list.substr(start, comma == std::string::npos ? std::string::npos
+                                                                       : comma - start);
+      while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.erase(0, 1);
+      while (!item.empty() &&
+             (item.back() == ' ' || item.back() == '\t' || item.back() == '\r' ||
+              item.back() == '\n')) {
+        item.pop_back();
+      }
+      if (!item.empty()) q.mask_features.push_back(item);
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+  }
 
   return q;
 }

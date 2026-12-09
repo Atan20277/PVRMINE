@@ -23,6 +23,167 @@ namespace {
 std::mutex g_shader_mutex;
 std::unordered_set<uint64_t> g_seen_shaders;
 
+// ---------------------------------------------------------------------------
+// M3 registries: shader modules, pipelines, per-command-buffer state.
+// All guarded by their own mutexes; draw hooks take the cmd-state snapshot
+// first and the pipeline lock second, never the other way around.
+// ---------------------------------------------------------------------------
+
+std::string hex64(uint64_t v);  // defined below with fnv1a
+
+std::mutex g_module_mutex;
+std::unordered_map<VkShaderModule, uint64_t> g_modules;
+
+uint64_t module_hash_of(VkShaderModule module) {
+  if (!module) return 0;
+  std::lock_guard<std::mutex> lock(g_module_mutex);
+  const auto it = g_modules.find(module);
+  return it == g_modules.end() ? 0 : it->second;
+}
+
+struct PipelineRec {
+  VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  // Indexed by stage slot: vertex, tess-control, tess-eval, geometry, fragment, compute.
+  uint64_t stage_hash[6] = {0, 0, 0, 0, 0, 0};
+  std::atomic<uint64_t> draws{0};
+  std::atomic<uint64_t> indexed_draws{0};
+  std::atomic<uint64_t> dispatches{0};
+  std::atomic<uint64_t> vertices{0};
+  std::atomic<uint64_t> indices{0};
+  std::atomic<uint64_t> workgroups{0};
+  // Last draw observed (written under g_pipeline_mutex).
+  uint32_t last_vertex_count = 0;
+  uint32_t last_index_count = 0;
+  uint32_t last_instance_count = 0;
+  uint32_t last_first_instance = 0;
+  uint32_t last_indirect_count = 0;
+  uint64_t last_sets[4] = {0, 0, 0, 0};
+  uint32_t last_set_count = 0;
+  uint32_t last_push_size = 0;
+};
+
+std::mutex g_pipeline_mutex;
+std::unordered_map<VkPipeline, PipelineRec> g_pipelines;
+
+struct CmdState {
+  VkPipeline graphics = VK_NULL_HANDLE;
+  VkPipeline compute = VK_NULL_HANDLE;
+  VkDescriptorSet sets[4] = {VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE};
+  uint32_t set_count = 0;
+  uint32_t push_size = 0;
+};
+
+std::mutex g_cmd_mutex;
+std::unordered_map<VkCommandBuffer, CmdState> g_cmds;
+
+int stage_slot(VkShaderStageFlagBits stage) {
+  switch (stage) {
+    case VK_SHADER_STAGE_VERTEX_BIT: return 0;
+    case VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT: return 1;
+    case VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT: return 2;
+    case VK_SHADER_STAGE_GEOMETRY_BIT: return 3;
+    case VK_SHADER_STAGE_FRAGMENT_BIT: return 4;
+    case VK_SHADER_STAGE_COMPUTE_BIT: return 5;
+    default: return -1;
+  }
+}
+
+CmdState cmd_snapshot(VkCommandBuffer cmd) {
+  std::lock_guard<std::mutex> lock(g_cmd_mutex);
+  const auto it = g_cmds.find(cmd);
+  return it == g_cmds.end() ? CmdState{} : it->second;
+}
+
+void flush_draw_stats() {
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.log_draws) return;
+
+  // Plain snapshot: PipelineRec holds atomics and cannot be copied.
+  struct Row {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkPipelineBindPoint bind_point = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    uint64_t stage_hash[6] = {0, 0, 0, 0, 0, 0};
+    uint64_t draws = 0, indexed = 0, dispatches = 0, vertices = 0, indices = 0, workgroups = 0;
+    uint32_t last_vertex_count = 0, last_index_count = 0, last_instance_count = 0;
+    uint32_t last_first_instance = 0, last_indirect_count = 0;
+    uint64_t last_sets[4] = {0, 0, 0, 0};
+    uint32_t last_set_count = 0, last_push_size = 0;
+  };
+  std::vector<Row> rows;
+  {
+    std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+    for (auto& entry : g_pipelines) {
+      PipelineRec& rec = entry.second;
+      const uint64_t draws = rec.draws.exchange(0, std::memory_order_relaxed);
+      const uint64_t indexed = rec.indexed_draws.exchange(0, std::memory_order_relaxed);
+      const uint64_t dispatches = rec.dispatches.exchange(0, std::memory_order_relaxed);
+      if (draws == 0 && indexed == 0 && dispatches == 0) continue;
+      Row row;
+      row.pipeline = entry.first;
+      row.bind_point = rec.bind_point;
+      for (int i = 0; i < 6; ++i) row.stage_hash[i] = rec.stage_hash[i];
+      row.draws = draws;
+      row.indexed = indexed;
+      row.dispatches = dispatches;
+      row.vertices = rec.vertices.exchange(0, std::memory_order_relaxed);
+      row.indices = rec.indices.exchange(0, std::memory_order_relaxed);
+      row.workgroups = rec.workgroups.exchange(0, std::memory_order_relaxed);
+      row.last_vertex_count = rec.last_vertex_count;
+      row.last_index_count = rec.last_index_count;
+      row.last_instance_count = rec.last_instance_count;
+      row.last_first_instance = rec.last_first_instance;
+      row.last_indirect_count = rec.last_indirect_count;
+      row.last_push_size = rec.last_push_size;
+      row.last_set_count = rec.last_set_count;
+      for (int i = 0; i < 4; ++i) row.last_sets[i] = rec.last_sets[i];
+      rows.push_back(row);
+    }
+  }
+
+  for (const Row& row : rows) {
+    std::string stages;
+    const char* names[6] = {"vertex", "tessellationControl", "tessellationEvaluation",
+                            "geometry", "fragment", "compute"};
+    bool first = true;
+    for (int i = 0; i < 6; ++i) {
+      if (!row.stage_hash[i]) continue;
+      if (!first) stages += ",";
+      first = false;
+      stages += "\"";
+      stages += names[i];
+      stages += "\":";
+      stages += json_string(hex64(row.stage_hash[i]));
+    }
+    std::string sets;
+    for (uint32_t i = 0; i < row.last_set_count && i < 4; ++i) {
+      if (i) sets += ",";
+      sets += json_string(hex64(row.last_sets[i]));
+    }
+
+    std::string fields;
+    fields += "\"pipeline\":" + json_string(hex64(static_cast<uint64_t>(
+        reinterpret_cast<uintptr_t>(row.pipeline))));
+    fields += ",\"bindPoint\":" +
+              json_string(row.bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? "COMPUTE" : "GRAPHICS");
+    fields += ",\"stages\":{" + stages + "}";
+    fields += ",\"draws\":" + json_u64(row.draws);
+    fields += ",\"indexedDraws\":" + json_u64(row.indexed);
+    fields += ",\"dispatches\":" + json_u64(row.dispatches);
+    fields += ",\"vertices\":" + json_u64(row.vertices);
+    fields += ",\"indices\":" + json_u64(row.indices);
+    fields += ",\"workgroups\":" + json_u64(row.workgroups);
+    fields += ",\"lastVertexCount\":" + json_u32(row.last_vertex_count);
+    fields += ",\"lastIndexCount\":" + json_u32(row.last_index_count);
+    fields += ",\"lastInstanceCount\":" + json_u32(row.last_instance_count);
+    fields += ",\"lastFirstInstance\":" + json_u32(row.last_first_instance);
+    fields += ",\"lastIndirectCount\":" + json_u32(row.last_indirect_count);
+    fields += ",\"lastPushSize\":" + json_u32(row.last_push_size);
+    fields += ",\"lastSets\":[" + sets + "]";
+    log_event("draw", "summary", fields);
+  }
+  if (!rows.empty()) log_flush();
+}
+
 uint64_t fnv1a(const void* data, size_t size) {
   const unsigned char* p = static_cast<const unsigned char*>(data);
   uint64_t h = 1469598103934665603ull;
@@ -420,6 +581,9 @@ void on_device_created(DeviceCtx* dev) {
     }
     fields += ",\"maskExtensions\":" + json_u32(static_cast<uint32_t>(q.mask_extensions.size()));
     fields += ",\"dumpFrame\":" + json_u32(q.dump_frame);
+    fields += ",\"logPipelines\":" + json_bool(q.log_pipelines);
+    fields += ",\"logDraws\":" + json_bool(q.log_draws);
+    fields += ",\"maskFeatures\":" + json_u32(static_cast<uint32_t>(q.mask_features.size()));
     log_event("quirk", "config", fields);
     log_line('I', "QUIRK config clamp=%d budget=%d maskBda=%d presentMode=%d/%u "
                    "surfaceFormat=%d/%s hide=%d swizzle=%d all=%d maskExt=%zu dumpFrame=%u",
@@ -473,24 +637,72 @@ void hook_get_physical_device_features2(InstanceCtx* inst, VkPhysicalDevice phys
   if (!features) return;
 
   const Quirks& q = quirks();
-  if (!q.enabled || !q.mask_bda) return;
+  if (!q.enabled) return;
+  if (!q.mask_bda && q.mask_features.empty()) return;
 
   bool masked = false;
-  if (auto* vulkan12 = chain_find<VkPhysicalDeviceVulkan12Features>(
-          features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)) {
-    if (vulkan12->bufferDeviceAddress) {
-      vulkan12->bufferDeviceAddress = VK_FALSE;
-      masked = true;
+  if (q.mask_bda) {
+    if (auto* vulkan12 = chain_find<VkPhysicalDeviceVulkan12Features>(
+            features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)) {
+      if (vulkan12->bufferDeviceAddress) {
+        vulkan12->bufferDeviceAddress = VK_FALSE;
+        masked = true;
+      }
+    }
+    if (auto* bda = chain_find<VkPhysicalDeviceBufferDeviceAddressFeatures>(
+            features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)) {
+      if (bda->bufferDeviceAddress) {
+        bda->bufferDeviceAddress = VK_FALSE;
+        masked = true;
+      }
+    }
+    if (masked) log_bda_once();
+  }
+
+  // M3: hide named feature bits by Vulkan field name. DXVK selects different
+  // shader variants based on these, so masking one forces a fallback path
+  // (for example without per-draw parameters or clip/cull distance).
+  uint32_t feature_changes = 0;
+  auto clear_if_masked = [&](VkBool32& field, const char* name) {
+    if (field && is_feature_masked(q, name)) {
+      field = VK_FALSE;
+      ++feature_changes;
+    }
+  };
+  if (!q.mask_features.empty()) {
+    clear_if_masked(features->features.shaderClipDistance, "shaderClipDistance");
+    clear_if_masked(features->features.shaderCullDistance, "shaderCullDistance");
+    clear_if_masked(features->features.shaderInt64, "shaderInt64");
+    clear_if_masked(features->features.geometryShader, "geometryShader");
+    clear_if_masked(features->features.tessellationShader, "tessellationShader");
+    if (auto* v11 = chain_find<VkPhysicalDeviceVulkan11Features>(
+            features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES)) {
+      clear_if_masked(v11->shaderDrawParameters, "shaderDrawParameters");
+      clear_if_masked(v11->samplerYcbcrConversion, "samplerYcbcrConversion");
+      clear_if_masked(v11->multiview, "multiview");
+    }
+    if (auto* sdp = chain_find<VkPhysicalDeviceShaderDrawParametersFeatures>(
+            features->pNext,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES)) {
+      clear_if_masked(sdp->shaderDrawParameters, "shaderDrawParameters");
+    }
+    if (auto* v12 = chain_find<VkPhysicalDeviceVulkan12Features>(
+            features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)) {
+      clear_if_masked(v12->runtimeDescriptorArray, "runtimeDescriptorArray");
+      clear_if_masked(v12->drawIndirectCount, "drawIndirectCount");
+      clear_if_masked(v12->shaderFloat16, "shaderFloat16");
     }
   }
-  if (auto* bda = chain_find<VkPhysicalDeviceBufferDeviceAddressFeatures>(
-          features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)) {
-    if (bda->bufferDeviceAddress) {
-      bda->bufferDeviceAddress = VK_FALSE;
-      masked = true;
-    }
+  if (feature_changes) {
+    std::vector<std::string> names;
+    for (const auto& n : q.mask_features) names.push_back(json_string(n));
+    std::string fields;
+    fields += "\"quirk\":\"mask-features\"";
+    fields += ",\"masked\":" + json_array(names.data(), names.size());
+    fields += ",\"changes\":" + json_u32(feature_changes);
+    log_event("quirk", "apply", fields);
+    log_line('W', "QUIRK mask-features applied (%u fields cleared)", feature_changes);
   }
-  if (masked) log_bda_once();
 }
 
 void hook_get_physical_device_memory_properties2(InstanceCtx* inst, VkPhysicalDevice physical,
@@ -761,6 +973,14 @@ VkResult hook_create_shader_module(DeviceCtx* dev, const VkShaderModuleCreateInf
   const VkResult result = dev->down.CreateShaderModule(dev->device, effective, allocator, module);
   dev->shaders.fetch_add(1, std::memory_order_relaxed);
 
+  // M3: remember module -> hash for pipeline stage attribution. This must
+  // happen even when shader logging is off or the module was already seen.
+  if (result == VK_SUCCESS && module && *module && q.enabled && ci->pCode) {
+    const uint64_t module_hash = fnv1a(ci->pCode, ci->codeSize);
+    std::lock_guard<std::mutex> lock(g_module_mutex);
+    g_modules[*module] = module_hash;
+  }
+
   if (!log_enabled() || !json_bool_env("PVRMINE_LOG_SHADERS", true)) return result;
   if (!ci->pCode || ci->codeSize < 5 * sizeof(uint32_t)) return result;
 
@@ -819,9 +1039,309 @@ VkResult hook_create_shader_module(DeviceCtx* dev, const VkShaderModuleCreateInf
 
 void hook_destroy_shader_module(DeviceCtx* dev, VkShaderModule module,
                                 const VkAllocationCallbacks* allocator) {
+  {
+    std::lock_guard<std::mutex> lock(g_module_mutex);
+    g_modules.erase(module);
+  }
   if (dev && dev->down.DestroyShaderModule) {
     dev->down.DestroyShaderModule(dev->device, module, allocator);
   }
+}
+
+// ---------------------------------------------------------------------------
+// M3 pipeline/draw instrumentation
+// ---------------------------------------------------------------------------
+
+namespace {
+
+std::string stages_json(const uint64_t hashes[6]) {
+  const char* names[6] = {"vertex", "tessellationControl", "tessellationEvaluation",
+                          "geometry", "fragment", "compute"};
+  std::string out;
+  bool first = true;
+  for (int i = 0; i < 6; ++i) {
+    if (!hashes[i]) continue;
+    if (!first) out += ",";
+    first = false;
+    out += "\"";
+    out += names[i];
+    out += "\":";
+    out += json_string(hex64(hashes[i]));
+  }
+  return out;
+}
+
+void log_pipeline_created(const Quirks& q, VkPipeline pipeline, VkPipelineBindPoint bind_point,
+                          const uint64_t hashes[6], bool success) {
+  if (!q.enabled || !q.log_pipelines || !log_enabled()) return;
+  std::string fields;
+  fields += "\"pipeline\":" +
+            json_string(hex64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pipeline))));
+  fields += ",\"bindPoint\":" +
+            json_string(bind_point == VK_PIPELINE_BIND_POINT_COMPUTE ? "COMPUTE" : "GRAPHICS");
+  fields += ",\"stages\":{" + stages_json(hashes) + "}";
+  fields += ",\"result\":" + json_string(success ? "SUCCESS" : "FAILED");
+  log_event("pipeline", "create", fields);
+}
+
+void record_pipeline(VkPipeline pipeline, VkPipelineBindPoint bind_point,
+                     const VkPipelineShaderStageCreateInfo* stages, uint32_t stage_count,
+                     bool success) {
+  uint64_t hashes[6] = {0, 0, 0, 0, 0, 0};
+  if (stages) {
+    for (uint32_t i = 0; i < stage_count; ++i) {
+      const int slot = stage_slot(static_cast<VkShaderStageFlagBits>(stages[i].stage));
+      if (slot >= 0) hashes[slot] = module_hash_of(stages[i].module);
+    }
+  }
+  log_pipeline_created(quirks(), pipeline, bind_point, hashes, success);
+  if (!success || !pipeline) return;
+  std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+  auto it = g_pipelines.find(pipeline);
+  if (it == g_pipelines.end()) it = g_pipelines.try_emplace(pipeline).first;
+  it->second.bind_point = bind_point;
+  for (int i = 0; i < 6; ++i) it->second.stage_hash[i] = hashes[i];
+}
+
+void note_draw(VkCommandBuffer cmd, bool indexed, uint64_t vertex_or_index_count,
+               uint32_t instance_count, uint32_t first_instance, uint32_t indirect_count) {
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.log_draws) return;
+
+  CmdState state = cmd_snapshot(cmd);
+  const VkPipeline pipeline =
+      state.graphics;
+  if (!pipeline) return;
+
+  std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+  const auto it = g_pipelines.find(pipeline);
+  if (it == g_pipelines.end()) return;
+  PipelineRec& rec = it->second;
+  if (indexed) {
+    rec.indexed_draws.fetch_add(1, std::memory_order_relaxed);
+    rec.indices.fetch_add(vertex_or_index_count *
+                              (instance_count ? instance_count : 1),
+                          std::memory_order_relaxed);
+    rec.last_index_count = static_cast<uint32_t>(vertex_or_index_count);
+  } else {
+    rec.draws.fetch_add(1, std::memory_order_relaxed);
+    rec.vertices.fetch_add(vertex_or_index_count * (instance_count ? instance_count : 1),
+                           std::memory_order_relaxed);
+    rec.last_vertex_count = static_cast<uint32_t>(vertex_or_index_count);
+  }
+  rec.last_instance_count = instance_count;
+  rec.last_first_instance = first_instance;
+  rec.last_indirect_count = indirect_count;
+  rec.last_push_size = state.push_size;
+  rec.last_set_count = state.set_count;
+  for (int i = 0; i < 4; ++i) {
+    rec.last_sets[i] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state.sets[i]));
+  }
+}
+
+}  // namespace
+
+VkResult hook_create_graphics_pipelines(DeviceCtx* dev, VkPipelineCache cache, uint32_t count,
+                                        const VkGraphicsPipelineCreateInfo* infos,
+                                        const VkAllocationCallbacks* allocator,
+                                        VkPipeline* pipelines) {
+  if (!dev || !dev->down.CreateGraphicsPipelines) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result = dev->down.CreateGraphicsPipelines(dev->device, cache, count, infos,
+                                                            allocator, pipelines);
+  if (infos && pipelines) {
+    for (uint32_t i = 0; i < count; ++i) {
+      record_pipeline(pipelines[i], VK_PIPELINE_BIND_POINT_GRAPHICS, infos[i].pStages,
+                      infos[i].stageCount, result == VK_SUCCESS && pipelines[i] != VK_NULL_HANDLE);
+    }
+  } else if (log_enabled()) {
+    log_line('W', "PIPELINE create-graphics count=%u result=%s (no stage info)",
+             count, result_name(result).c_str());
+  }
+  return result;
+}
+
+VkResult hook_create_compute_pipelines(DeviceCtx* dev, VkPipelineCache cache, uint32_t count,
+                                       const VkComputePipelineCreateInfo* infos,
+                                       const VkAllocationCallbacks* allocator,
+                                       VkPipeline* pipelines) {
+  if (!dev || !dev->down.CreateComputePipelines) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result = dev->down.CreateComputePipelines(dev->device, cache, count, infos,
+                                                           allocator, pipelines);
+  if (infos && pipelines) {
+    for (uint32_t i = 0; i < count; ++i) {
+      record_pipeline(pipelines[i], VK_PIPELINE_BIND_POINT_COMPUTE, &infos[i].stage, 1,
+                      result == VK_SUCCESS && pipelines[i] != VK_NULL_HANDLE);
+    }
+  }
+  return result;
+}
+
+void hook_destroy_pipeline(DeviceCtx* dev, VkPipeline pipeline,
+                           const VkAllocationCallbacks* allocator) {
+  {
+    std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+    g_pipelines.erase(pipeline);
+  }
+  if (dev && dev->down.DestroyPipeline) {
+    dev->down.DestroyPipeline(dev->device, pipeline, allocator);
+  }
+}
+
+void hook_cmd_bind_pipeline(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineBindPoint bind_point,
+                            VkPipeline pipeline) {
+  const Quirks& q = quirks();
+  if (q.enabled && q.log_draws) {
+    std::lock_guard<std::mutex> lock(g_cmd_mutex);
+    CmdState& state = g_cmds[cmd];
+    if (bind_point == VK_PIPELINE_BIND_POINT_COMPUTE) {
+      state.compute = pipeline;
+    } else {
+      state.graphics = pipeline;
+    }
+  }
+  if (dev && dev->down.CmdBindPipeline) {
+    dev->down.CmdBindPipeline(cmd, bind_point, pipeline);
+  }
+}
+
+void hook_cmd_draw(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t vertex_count,
+                   uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) {
+  (void)first_vertex;
+  note_draw(cmd, false, vertex_count, instance_count, first_instance, 0);
+  if (dev && dev->down.CmdDraw) {
+    dev->down.CmdDraw(cmd, vertex_count, instance_count, first_vertex, first_instance);
+  }
+}
+
+void hook_cmd_draw_indexed(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t index_count,
+                           uint32_t instance_count, uint32_t first_index, int32_t vertex_offset,
+                           uint32_t first_instance) {
+  (void)first_index;
+  (void)vertex_offset;
+  note_draw(cmd, true, index_count, instance_count, first_instance, 0);
+  if (dev && dev->down.CmdDrawIndexed) {
+    dev->down.CmdDrawIndexed(cmd, index_count, instance_count, first_index, vertex_offset,
+                              first_instance);
+  }
+}
+
+void hook_cmd_draw_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                            VkDeviceSize offset, uint32_t draw_count, uint32_t stride) {
+  note_draw(cmd, false, 0, 0, 0, draw_count);
+  if (dev && dev->down.CmdDrawIndirect) {
+    dev->down.CmdDrawIndirect(cmd, buffer, offset, draw_count, stride);
+  }
+}
+
+void hook_cmd_draw_indexed_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                                    VkDeviceSize offset, uint32_t draw_count, uint32_t stride) {
+  note_draw(cmd, true, 0, 0, 0, draw_count);
+  if (dev && dev->down.CmdDrawIndexedIndirect) {
+    dev->down.CmdDrawIndexedIndirect(cmd, buffer, offset, draw_count, stride);
+  }
+}
+
+void hook_cmd_dispatch(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t group_count_x,
+                       uint32_t group_count_y, uint32_t group_count_z) {
+  const Quirks& q = quirks();
+  if (q.enabled && q.log_draws) {
+    CmdState state = cmd_snapshot(cmd);
+    if (state.compute) {
+      std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+      const auto it = g_pipelines.find(state.compute);
+      if (it != g_pipelines.end()) {
+        it->second.dispatches.fetch_add(1, std::memory_order_relaxed);
+        it->second.workgroups.fetch_add(
+            static_cast<uint64_t>(group_count_x) * group_count_y * group_count_z,
+            std::memory_order_relaxed);
+        it->second.last_push_size = state.push_size;
+        it->second.last_set_count = state.set_count;
+        for (int i = 0; i < 4; ++i) {
+          it->second.last_sets[i] =
+              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state.sets[i]));
+        }
+      }
+    }
+  }
+  if (dev && dev->down.CmdDispatch) {
+    dev->down.CmdDispatch(cmd, group_count_x, group_count_y, group_count_z);
+  }
+}
+
+void hook_cmd_bind_descriptor_sets(DeviceCtx* dev, VkCommandBuffer cmd,
+                                   VkPipelineBindPoint bind_point, VkPipelineLayout layout,
+                                   uint32_t first_set, uint32_t descriptor_set_count,
+                                   const VkDescriptorSet* descriptor_sets,
+                                   uint32_t dynamic_offset_count,
+                                   const uint32_t* dynamic_offsets) {
+  (void)layout;
+  (void)bind_point;
+  (void)dynamic_offset_count;
+  (void)dynamic_offsets;
+  const Quirks& q = quirks();
+  if (q.enabled && q.log_draws && descriptor_sets) {
+    std::lock_guard<std::mutex> lock(g_cmd_mutex);
+    CmdState& state = g_cmds[cmd];
+    for (uint32_t i = 0; i < descriptor_set_count; ++i) {
+      const uint32_t slot = first_set + i;
+      if (slot < 4) state.sets[slot] = descriptor_sets[i];
+      if (slot + 1 > state.set_count) state.set_count = slot + 1 > 4 ? 4 : slot + 1;
+    }
+  }
+  if (dev && dev->down.CmdBindDescriptorSets) {
+    dev->down.CmdBindDescriptorSets(cmd, bind_point, layout, first_set, descriptor_set_count,
+                                    descriptor_sets, dynamic_offset_count, dynamic_offsets);
+  }
+}
+
+void hook_cmd_push_constants(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineLayout layout,
+                             VkShaderStageFlags stage_flags, uint32_t offset, uint32_t size,
+                             const void* values) {
+  (void)layout;
+  (void)stage_flags;
+  (void)offset;
+  const Quirks& q = quirks();
+  if (q.enabled && q.log_draws) {
+    std::lock_guard<std::mutex> lock(g_cmd_mutex);
+    g_cmds[cmd].push_size = size;
+  }
+  if (dev && dev->down.CmdPushConstants) {
+    dev->down.CmdPushConstants(cmd, layout, stage_flags, offset, size, values);
+  }
+}
+
+VkResult hook_create_sampler(DeviceCtx* dev, const VkSamplerCreateInfo* create_info,
+                             const VkAllocationCallbacks* allocator, VkSampler* sampler) {
+  if (!dev || !dev->down.CreateSampler) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result = dev->down.CreateSampler(dev->device, create_info, allocator, sampler);
+
+  if (result == VK_SUCCESS && log_enabled() && create_info) {
+    if (const auto* conv = chain_find<VkSamplerYcbcrConversionCreateInfo>(
+            const_cast<void*>(create_info->pNext),
+            VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO_KHR)) {
+      std::string fields;
+      fields += "\"format\":" + json_string(format_name(conv->format));
+      fields += ",\"ycbcrModel\":" + json_u32(static_cast<uint32_t>(conv->ycbcrModel));
+      fields += ",\"ycbcrRange\":" + json_u32(static_cast<uint32_t>(conv->ycbcrRange));
+      fields += ",\"componentR\":" + json_u32(static_cast<uint32_t>(conv->components.r));
+      fields += ",\"componentG\":" + json_u32(static_cast<uint32_t>(conv->components.g));
+      fields += ",\"componentB\":" + json_u32(static_cast<uint32_t>(conv->components.b));
+      fields += ",\"componentA\":" + json_u32(static_cast<uint32_t>(conv->components.a));
+      fields += ",\"xChromaOffset\":" + json_u32(static_cast<uint32_t>(conv->xChromaOffset));
+      fields += ",\"yChromaOffset\":" + json_u32(static_cast<uint32_t>(conv->yChromaOffset));
+      fields += ",\"chromaFilter\":" + json_u32(static_cast<uint32_t>(conv->chromaFilter));
+      fields += ",\"forceExplicitReconstruction\":" + json_bool(conv->forceExplicitReconstruction != 0);
+      log_event("sampler", "ycbcr-create", fields);
+      log_line('I',
+               "SAMPLER ycbcr format=%s model=%u range=%u chroma=(%u,%u) filter=%u",
+               format_name(conv->format).c_str(), static_cast<unsigned>(conv->ycbcrModel),
+               static_cast<unsigned>(conv->ycbcrRange),
+               static_cast<unsigned>(conv->xChromaOffset),
+               static_cast<unsigned>(conv->yChromaOffset),
+               static_cast<unsigned>(conv->chromaFilter));
+    }
+  }
+  return result;
 }
 
 void hook_cmd_pipeline_barrier(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineStageFlags src_stage,
@@ -1014,6 +1534,10 @@ struct SwapchainInfo {
 
 std::mutex g_swapchain_mutex;
 std::unordered_map<VkSwapchainKHR, SwapchainInfo> g_swapchains;
+// Most recently created swapchain's format/extent/usage. Used only as a
+// fallback at dump time if the presented handle was never registered.
+SwapchainInfo g_last_swapchain;
+bool g_has_last_swapchain = false;
 
 uint32_t bytes_per_texel(VkFormat format) {
   switch (format) {
@@ -1105,14 +1629,38 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   };
 
   SwapchainInfo info;
+  bool have_info = false;
   {
     std::lock_guard<std::mutex> lock(g_swapchain_mutex);
     auto it = g_swapchains.find(swapchain);
-    if (it == g_swapchains.end()) {
-      fail("swapchain-not-registered");
-      return;
+    if (it != g_swapchains.end()) {
+      info = it->second;
+      have_info = true;
+    } else if (g_has_last_swapchain && dev && dev->down.GetSwapchainImagesKHR) {
+      // Lazy fallback: the presented swapchain was created before the dump
+      // registry saw it (or registration raced). Fetch its images now and
+      // reuse the most recent creation's format/extent/usage.
+      info = g_last_swapchain;
+      uint32_t image_count = 0;
+      if (dev->down.GetSwapchainImagesKHR(dev->device, swapchain, &image_count, nullptr) ==
+              VK_SUCCESS &&
+          image_count > 0) {
+        std::vector<VkImage> images(image_count);
+        if (dev->down.GetSwapchainImagesKHR(dev->device, swapchain, &image_count,
+                                            images.data()) == VK_SUCCESS) {
+          images.resize(image_count);
+          info.images = images;
+          g_swapchains[swapchain] = info;
+          have_info = true;
+          log_line('W', "DUMP frame=%llu lazily registered swapchain with %u images",
+                   static_cast<unsigned long long>(present_index), image_count);
+        }
+      }
     }
-    info = it->second;
+  }
+  if (!have_info) {
+    fail("swapchain-not-registered");
+    return;
   }
   const uint32_t bpp = bytes_per_texel(info.format);
   if (bpp == 0) {
@@ -1298,14 +1846,19 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
 VkResult hook_queue_present(DeviceCtx* dev, VkQueue queue, const VkPresentInfoKHR* present_info) {
   if (!dev || !dev->down.QueuePresentKHR) return VK_ERROR_INITIALIZATION_FAILED;
   const uint64_t index = dev->presents.fetch_add(1, std::memory_order_relaxed) + 1;
+  // The dump trigger uses a process-global counter: per-device counters made
+  // "frame N" fire once per VkDevice (observed on device: same frame number
+  // at very different times across DXVK's several devices).
+  static std::atomic<uint64_t> g_global_presents{0};
+  const uint64_t global_index = g_global_presents.fetch_add(1, std::memory_order_relaxed) + 1;
 
   const Quirks& q = quirks();
-  if (q.enabled && q.dump_frame != 0 && index == q.dump_frame && present_info &&
+  if (q.enabled && q.dump_frame != 0 && global_index == q.dump_frame && present_info &&
       present_info->swapchainCount > 0 && present_info->pSwapchains &&
       present_info->pImageIndices) {
     for (uint32_t i = 0; i < present_info->swapchainCount; ++i) {
       dump_swapchain_image(dev, queue, present_info->pSwapchains[i], present_info->pImageIndices[i],
-                           index);
+                           global_index);
       break;  // one file per frame; the first swapchain is the visible one
     }
   }
@@ -1315,10 +1868,14 @@ VkResult hook_queue_present(DeviceCtx* dev, VkQueue queue, const VkPresentInfoKH
   if (log_enabled()) {
     std::string fields;
     fields += "\"index\":" + json_u64(index);
+    fields += ",\"globalIndex\":" + json_u64(global_index);
     fields += ",\"swapchains\":" + json_u32(present_info ? present_info->swapchainCount : 0);
     fields += ",\"result\":" + json_string(result_name(result));
     log_event("present", "frame", fields);
   }
+
+  // M3: flush accumulated per-pipeline draw counters once per present.
+  if (q.enabled && q.log_draws) flush_draw_stats();
   return result;
 }
 
@@ -1404,8 +1961,10 @@ VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* c
           info.format = ci->imageFormat;
           info.extent = ci->imageExtent;
           info.usage = effective->imageUsage;
-          info.images = std::move(images);
-          g_swapchains[*swapchain] = std::move(info);
+          info.images = images;
+          g_swapchains[*swapchain] = info;
+          g_last_swapchain = info;
+          g_has_last_swapchain = true;
           registered = true;
         }
       }
@@ -1485,8 +2044,13 @@ void hook_destroy_swapchain(DeviceCtx* dev, VkSwapchainKHR swapchain,
 
 void hook_on_device_destroy(DeviceCtx* dev) {
   (void)dev;
-  std::lock_guard<std::mutex> lock(g_swapchain_mutex);
-  g_swapchains.clear();
+  // Intentionally do not clear g_swapchains here. DXVK creates and destroys
+  // several VkDevices during startup; clearing the whole registry on any
+  // device destroy made frame dumps fail with "swapchain-not-registered"
+  // even though the visible swapchain was alive on another device.
+  // Individual swapchains are removed in hook_destroy_swapchain, and Vulkan
+  // validity rules require a device's swapchains to be destroyed before
+  // the device itself.
 }
 
 }  // namespace pvrmine

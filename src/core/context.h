@@ -72,6 +72,20 @@ struct DeviceDispatch {
   PFN_vkMapMemory MapMemory = nullptr;
   PFN_vkUnmapMemory UnmapMemory = nullptr;
   PFN_vkQueueWaitIdle QueueWaitIdle = nullptr;
+
+  // M3 instrumentation.
+  PFN_vkCreateGraphicsPipelines CreateGraphicsPipelines = nullptr;
+  PFN_vkCreateComputePipelines CreateComputePipelines = nullptr;
+  PFN_vkDestroyPipeline DestroyPipeline = nullptr;
+  PFN_vkCmdBindPipeline CmdBindPipeline = nullptr;
+  PFN_vkCmdDraw CmdDraw = nullptr;
+  PFN_vkCmdDrawIndexed CmdDrawIndexed = nullptr;
+  PFN_vkCmdDrawIndirect CmdDrawIndirect = nullptr;
+  PFN_vkCmdDrawIndexedIndirect CmdDrawIndexedIndirect = nullptr;
+  PFN_vkCmdDispatch CmdDispatch = nullptr;
+  PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets = nullptr;
+  PFN_vkCmdPushConstants CmdPushConstants = nullptr;
+  PFN_vkCreateSampler CreateSampler = nullptr;
 };
 
 struct InstanceCtx {

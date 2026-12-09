@@ -66,6 +66,45 @@ VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* c
 void hook_destroy_swapchain(DeviceCtx* dev, VkSwapchainKHR swapchain,
                             const VkAllocationCallbacks* allocator);
 void hook_on_device_destroy(DeviceCtx* dev);
+
+// M3 pipeline/draw instrumentation. Pipelines are recorded with their stage
+// shader hashes at creation; draws are aggregated per pipeline and flushed
+// as draw/summary events on present.
+VkResult hook_create_graphics_pipelines(DeviceCtx* dev, VkPipelineCache cache,
+                                        uint32_t count,
+                                        const VkGraphicsPipelineCreateInfo* infos,
+                                        const VkAllocationCallbacks* allocator,
+                                        VkPipeline* pipelines);
+VkResult hook_create_compute_pipelines(DeviceCtx* dev, VkPipelineCache cache, uint32_t count,
+                                       const VkComputePipelineCreateInfo* infos,
+                                       const VkAllocationCallbacks* allocator,
+                                       VkPipeline* pipelines);
+void hook_destroy_pipeline(DeviceCtx* dev, VkPipeline pipeline,
+                           const VkAllocationCallbacks* allocator);
+void hook_cmd_bind_pipeline(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineBindPoint bind_point,
+                            VkPipeline pipeline);
+void hook_cmd_draw(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t vertex_count,
+                   uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance);
+void hook_cmd_draw_indexed(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t index_count,
+                           uint32_t instance_count, uint32_t first_index, int32_t vertex_offset,
+                           uint32_t first_instance);
+void hook_cmd_draw_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                            VkDeviceSize offset, uint32_t draw_count, uint32_t stride);
+void hook_cmd_draw_indexed_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                                    VkDeviceSize offset, uint32_t draw_count, uint32_t stride);
+void hook_cmd_dispatch(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t group_count_x,
+                       uint32_t group_count_y, uint32_t group_count_z);
+void hook_cmd_bind_descriptor_sets(DeviceCtx* dev, VkCommandBuffer cmd,
+                                   VkPipelineBindPoint bind_point, VkPipelineLayout layout,
+                                   uint32_t first_set, uint32_t descriptor_set_count,
+                                   const VkDescriptorSet* descriptor_sets,
+                                   uint32_t dynamic_offset_count,
+                                   const uint32_t* dynamic_offsets);
+void hook_cmd_push_constants(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineLayout layout,
+                             VkShaderStageFlags stage_flags, uint32_t offset, uint32_t size,
+                             const void* values);
+VkResult hook_create_sampler(DeviceCtx* dev, const VkSamplerCreateInfo* create_info,
+                             const VkAllocationCallbacks* allocator, VkSampler* sampler);
 VkResult hook_allocate_memory(DeviceCtx* dev, const VkMemoryAllocateInfo* alloc_info,
                               const VkAllocationCallbacks* allocator, VkDeviceMemory* memory);
 void hook_free_memory(DeviceCtx* dev, VkDeviceMemory memory, const VkAllocationCallbacks* allocator);

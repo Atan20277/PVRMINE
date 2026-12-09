@@ -350,11 +350,18 @@ void test_m2_helpers() {
   check(is_extension_masked(q, "VK_KHR_synchronization2"), "mask listed extension");
   check(!is_extension_masked(q, "VK_KHR_swapchain"), "unlisted extension survives");
 
+  q.mask_features = {"shaderDrawParameters", "shaderClipDistance"};
+  check(is_feature_masked(q, "shaderDrawParameters"), "mask listed feature");
+  check(is_feature_masked(q, "shaderClipDistance"), "mask second feature");
+  check(!is_feature_masked(q, "shaderCullDistance"), "unlisted feature survives");
+
   Quirks disabled;
   disabled.enabled = false;
   disabled.surface_format_set = true;
   disabled.surface_format = VK_FORMAT_R8G8B8A8_UNORM;
+  disabled.mask_features = {"shaderDrawParameters"};
   check(keep_surface_format(disabled, VK_FORMAT_B8G8R8A8_UNORM), "disabled keeps every format");
+  check(!is_feature_masked(disabled, "shaderDrawParameters"), "disabled masks no feature");
 }
 
 std::vector<uint32_t> make_fragment_spirv(bool with_fetch, bool msaa_image = false) {

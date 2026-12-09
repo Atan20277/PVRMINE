@@ -209,6 +209,28 @@ void build_device_dispatch(DeviceCtx& dev) {
   dev.down.MapMemory = reinterpret_cast<PFN_vkMapMemory>(dev_fn("vkMapMemory"));
   dev.down.UnmapMemory = reinterpret_cast<PFN_vkUnmapMemory>(dev_fn("vkUnmapMemory"));
   dev.down.QueueWaitIdle = reinterpret_cast<PFN_vkQueueWaitIdle>(dev_fn("vkQueueWaitIdle"));
+
+  dev.down.CreateGraphicsPipelines =
+      reinterpret_cast<PFN_vkCreateGraphicsPipelines>(dev_fn("vkCreateGraphicsPipelines"));
+  dev.down.CreateComputePipelines =
+      reinterpret_cast<PFN_vkCreateComputePipelines>(dev_fn("vkCreateComputePipelines"));
+  dev.down.DestroyPipeline =
+      reinterpret_cast<PFN_vkDestroyPipeline>(dev_fn("vkDestroyPipeline"));
+  dev.down.CmdBindPipeline =
+      reinterpret_cast<PFN_vkCmdBindPipeline>(dev_fn("vkCmdBindPipeline"));
+  dev.down.CmdDraw = reinterpret_cast<PFN_vkCmdDraw>(dev_fn("vkCmdDraw"));
+  dev.down.CmdDrawIndexed =
+      reinterpret_cast<PFN_vkCmdDrawIndexed>(dev_fn("vkCmdDrawIndexed"));
+  dev.down.CmdDrawIndirect =
+      reinterpret_cast<PFN_vkCmdDrawIndirect>(dev_fn("vkCmdDrawIndirect"));
+  dev.down.CmdDrawIndexedIndirect =
+      reinterpret_cast<PFN_vkCmdDrawIndexedIndirect>(dev_fn("vkCmdDrawIndexedIndirect"));
+  dev.down.CmdDispatch = reinterpret_cast<PFN_vkCmdDispatch>(dev_fn("vkCmdDispatch"));
+  dev.down.CmdBindDescriptorSets =
+      reinterpret_cast<PFN_vkCmdBindDescriptorSets>(dev_fn("vkCmdBindDescriptorSets"));
+  dev.down.CmdPushConstants =
+      reinterpret_cast<PFN_vkCmdPushConstants>(dev_fn("vkCmdPushConstants"));
+  dev.down.CreateSampler = reinterpret_cast<PFN_vkCreateSampler>(dev_fn("vkCreateSampler"));
 }
 
 bool device_hook_available(const DeviceCtx& dev, const char* name) {
@@ -226,6 +248,23 @@ bool device_hook_available(const DeviceCtx& dev, const char* name) {
   if (!std::strcmp(name, "vkQueueSubmit2KHR")) return dev.down.QueueSubmit2 != nullptr;
   if (!std::strcmp(name, "vkQueuePresentKHR")) return dev.down.QueuePresentKHR != nullptr;
   if (!std::strcmp(name, "vkCreateSwapchainKHR")) return dev.down.CreateSwapchainKHR != nullptr;
+  if (!std::strcmp(name, "vkDestroySwapchainKHR")) return dev.down.DestroySwapchainKHR != nullptr;
+  if (!std::strcmp(name, "vkCreateGraphicsPipelines"))
+    return dev.down.CreateGraphicsPipelines != nullptr;
+  if (!std::strcmp(name, "vkCreateComputePipelines"))
+    return dev.down.CreateComputePipelines != nullptr;
+  if (!std::strcmp(name, "vkDestroyPipeline")) return dev.down.DestroyPipeline != nullptr;
+  if (!std::strcmp(name, "vkCmdBindPipeline")) return dev.down.CmdBindPipeline != nullptr;
+  if (!std::strcmp(name, "vkCmdDraw")) return dev.down.CmdDraw != nullptr;
+  if (!std::strcmp(name, "vkCmdDrawIndexed")) return dev.down.CmdDrawIndexed != nullptr;
+  if (!std::strcmp(name, "vkCmdDrawIndirect")) return dev.down.CmdDrawIndirect != nullptr;
+  if (!std::strcmp(name, "vkCmdDrawIndexedIndirect"))
+    return dev.down.CmdDrawIndexedIndirect != nullptr;
+  if (!std::strcmp(name, "vkCmdDispatch")) return dev.down.CmdDispatch != nullptr;
+  if (!std::strcmp(name, "vkCmdBindDescriptorSets"))
+    return dev.down.CmdBindDescriptorSets != nullptr;
+  if (!std::strcmp(name, "vkCmdPushConstants")) return dev.down.CmdPushConstants != nullptr;
+  if (!std::strcmp(name, "vkCreateSampler")) return dev.down.CreateSampler != nullptr;
   if (!std::strcmp(name, "vkAllocateMemory")) return dev.down.AllocateMemory != nullptr;
   return false;
 }
