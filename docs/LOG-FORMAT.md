@@ -19,7 +19,7 @@ human summary; JSONL is the source of truth for `tools/analyze.py`.
 |---|---|---|
 | `ts` | number | Unix milliseconds. |
 | `pid`, `tid` | number | Process/thread id. |
-| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`. |
+| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`, `quirk`. |
 | `event` | string | Event name inside the category. |
 
 ## Events
@@ -27,7 +27,7 @@ human summary; JSONL is the source of truth for `tools/analyze.py`.
 ### `meta` / `loaded`
 
 ```json
-{"cat":"meta","event":"loaded","component":"proxy-loader","version":"0.1.0"}
+{"cat":"meta","event":"loaded","component":"proxy-loader","version":"0.2.0"}
 ```
 
 ### `baseline` / `captured`
@@ -128,16 +128,31 @@ the last `begin` without an `end` identifies the failing submit.
  "result":"SUCCESS"}
 ```
 
+### `quirk` / `config` and `apply` (M1)
+
+```json
+{"cat":"quirk","event":"config","clampLimits":true,"memoryBudget":true,
+ "maskBda":false,"presentModeSet":false,"presentMode":2}
+{"cat":"quirk","event":"apply","quirk":"clamp-limits",
+ "changes":["maxPerStageDescriptorSampledImages: 4294967295 -> 65535"]}
+{"cat":"quirk","event":"apply","quirk":"memory-budget",
+ "extension":"VK_EXT_memory_budget","heaps":1}
+```
+
 ## Environment controls
 
 | Variable | Default | Notes |
 |---|---|---|
-| `PVRMINE_DISABLE` | `0` | `1` disables hooks and writing. |
+| `PVRMINE_DISABLE` | `0` | `1` disables hooks, quirks and writing. |
 | `PVRMINE_LOG_IMAGES` | `1` | Set `0` for long capture sessions. |
 | `PVRMINE_LOG_SHADERS` | `1` | Set `0` to skip `.spv` dumps. |
 | `PVRMINE_LOG_BARRIERS` | `1` | Set `0` for minimum overhead. |
 | `PVRMINE_LOG_DIR` | `$HOME/pvrmine` | Must be writable by the container. |
 | `PVRMINE_REAL_VULKAN` | auto | Proxy only. |
+| `PVRMINE_CLAMP_LIMITS` | `1` | M1: sane descriptor/allocation limits. |
+| `PVRMINE_MEMORY_BUDGET` | `1` | M1: synthesize `VK_EXT_memory_budget`. |
+| `PVRMINE_MASK_BDA` | `0` | M1: report `bufferDeviceAddress=false`. |
+| `PVRMINE_PRESENT_MODE` | unset | M1: `fifo`, `immediate` or `mailbox`. |
 
 ## Size expectations
 

@@ -64,7 +64,7 @@ adb logcat -s PVRMINE
 Expected:
 
 ```
-PVRMINE layer loaded name=VK_LAYER_PVRMINE_interceptor version=0.1.0
+PVRMINE layer loaded name=VK_LAYER_PVRMINE_interceptor version=0.2.0
 PVRMINE loaded component=layer ...
 ```
 

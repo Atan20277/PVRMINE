@@ -1,9 +1,12 @@
 #include "common/json.h"
 #include "core/format.h"
+#include "core/hooks.h"
+#include "core/quirks.h"
 #include "core/spirv.h"
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -65,8 +68,255 @@ void test_formats() {
   check_equal(sample_count_name(VK_SAMPLE_COUNT_4_BIT), "4x", "sample_count_name");
 }
 
-void test_spirv() {
-  std::vector<uint32_t> words = make_spirv();
+void test_quirks() {
+  Quirks q;
+  q.enabled = true;
+  q.clamp_limits = true;
+  q.memory_budget = true;
+  q.mask_bda = false;
+  q.present_mode_set = false;
+  set_quirks_for_test(q);
+
+  check(synthesize_device_extension("VK_EXT_memory_budget"), "quirks advertise memory_budget");
+  check(!synthesize_device_extension("VK_EXT_memory_priority"),
+        "quirks do not advertise unsupported memory_priority");
+  check(!synthesize_device_extension("VK_KHR_swapchain"), "quirks leave real extensions alone");
+  const auto synthetic = synthetic_device_extensions();
+  check(synthetic.size() == 1, "one synthetic extension");
+  check(std::strcmp(synthetic[0].extensionName, "VK_EXT_memory_budget") == 0,
+        "synthetic extension name");
+
+  // The synthetic name must be stripped before vkCreateDevice reaches the real
+  // driver, otherwise the driver rejects the whole device.
+  const char* enabled[] = {"VK_KHR_swapchain", "VK_EXT_memory_budget"};
+  VkDeviceCreateInfo ci{};
+  ci.enabledExtensionCount = 2;
+  ci.ppEnabledExtensionNames = enabled;
+  DeviceCreateInfoFilter filtered;
+  const VkDeviceCreateInfo* effective = filter_synthetic_device_extensions(&ci, &filtered);
+  check(effective != &ci, "filter rewrites create info when synthetic is enabled");
+  check(effective->enabledExtensionCount == 1, "filter drops synthetic extension");
+  check(std::strcmp(effective->ppEnabledExtensionNames[0], "VK_KHR_swapchain") == 0,
+        "filter keeps real extension");
+
+  const char* enabled_real[] = {"VK_KHR_swapchain"};
+  VkDeviceCreateInfo ci_real{};
+  ci_real.enabledExtensionCount = 1;
+  ci_real.ppEnabledExtensionNames = enabled_real;
+  DeviceCreateInfoFilter filtered_real;
+  check(filter_synthetic_device_extensions(&ci_real, &filtered_real) == &ci_real,
+        "filter leaves a real-only extension list untouched");
+
+  VkPhysicalDeviceLimits limits{};
+  limits.maxPerStageDescriptorSampledImages = 0xffffffffu;
+  limits.maxPerStageDescriptorStorageImages = 0xffffffffu;
+  limits.maxDescriptorSetSampledImages = 0xffffffffu;
+  limits.maxStorageBufferRange = 0xffffffffu;
+  std::vector<std::string> changes;
+  clamp_device_limits(limits, &changes);
+  check(limits.maxPerStageDescriptorSampledImages == kMaxDescriptorCount, "clamp sampled images");
+  check(limits.maxPerStageDescriptorStorageImages == kMaxDescriptorCount, "clamp storage images");
+  check(limits.maxDescriptorSetSampledImages == kMaxDescriptorCount, "clamp descriptor set");
+  check(limits.maxStorageBufferRange == kMaxBufferRange, "clamp storage buffer range");
+  check(changes.size() == 4, "clamp reports four changes");
+
+  // Already-sane values are left untouched.
+  VkPhysicalDeviceLimits sane{};
+  sane.maxPerStageDescriptorSampledImages = 32;
+  std::vector<std::string> sane_changes;
+  clamp_device_limits(sane, &sane_changes);
+  check(sane.maxPerStageDescriptorSampledImages == 32, "sane limit preserved");
+  check(sane_changes.empty(), "sane limit reports nothing");
+
+  VkPhysicalDeviceMaintenance3Properties maintenance{};
+  maintenance.maxMemoryAllocationSize = 8ull * 1024 * 1024 * 1024;
+  std::vector<std::string> maintenance_changes;
+  clamp_maintenance3(maintenance, &maintenance_changes);
+  check(maintenance.maxMemoryAllocationSize == kMaxMemoryAllocationSize,
+        "clamp max memory allocation size");
+  check(maintenance_changes.size() == 1, "clamp maintenance reports one change");
+
+  const VkPresentModeKHR available[] = {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_FIFO_KHR};
+  bool rewritten = false;
+  q.present_mode_set = true;
+  q.present_mode = VK_PRESENT_MODE_FIFO_KHR;
+  set_quirks_for_test(q);
+  check(choose_present_mode(VK_PRESENT_MODE_IMMEDIATE_KHR, available, 2, &rewritten) ==
+            VK_PRESENT_MODE_FIFO_KHR,
+        "present mode rewritten to fifo");
+  check(rewritten, "present mode rewritten flag");
+
+  q.present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+  set_quirks_for_test(q);
+  const VkPresentModeKHR fifo_only[] = {VK_PRESENT_MODE_FIFO_KHR};
+  rewritten = true;
+  check(choose_present_mode(VK_PRESENT_MODE_MAILBOX_KHR, fifo_only, 1, &rewritten) ==
+            VK_PRESENT_MODE_FIFO_KHR,
+        "present mode falls back to fifo");
+  check(rewritten, "present mode fallback flag");
+
+  rewritten = true;
+  check(choose_present_mode(VK_PRESENT_MODE_MAILBOX_KHR, nullptr, 0, &rewritten) ==
+            VK_PRESENT_MODE_MAILBOX_KHR,
+        "present mode untouched without surface list");
+  check(!rewritten, "present mode untouched flag");
+
+  q.enabled = false;
+  set_quirks_for_test(q);
+  check(!synthesize_device_extension("VK_EXT_memory_budget"),
+        "disabled quirks do not advertise extensions");
+  DeviceCreateInfoFilter filtered_disabled;
+  check(filter_synthetic_device_extensions(&ci, &filtered_disabled) == &ci,
+        "disabled quirks do not filter extension lists");
+  rewritten = true;
+  check(choose_present_mode(VK_PRESENT_MODE_MAILBOX_KHR, available, 2, &rewritten) ==
+            VK_PRESENT_MODE_MAILBOX_KHR,
+        "disabled quirks do not rewrite present mode");
+
+  // Restore defaults for any later test.
+  set_quirks_for_test(Quirks{});
+}
+
+void test_hooks() {
+  const auto physical = reinterpret_cast<VkPhysicalDevice>(static_cast<uintptr_t>(0x1234));
+
+  Quirks q;
+  q.enabled = true;
+  q.clamp_limits = true;
+  q.memory_budget = true;
+  q.mask_bda = true;
+  q.present_mode_set = false;
+  set_quirks_for_test(q);
+
+  InstanceCtx ctx;
+
+  // vkGetPhysicalDeviceProperties: lower-only clamp.
+  ctx.down.GetPhysicalDeviceProperties = [](VkPhysicalDevice, VkPhysicalDeviceProperties* props) {
+    props->limits.maxPerStageDescriptorSampledImages = 0xffffffffu;
+    props->limits.maxDescriptorSetSampledImages = 0xffffffffu;
+  };
+  VkPhysicalDeviceProperties props{};
+  hook_get_physical_device_properties(&ctx, physical, &props);
+  check(props.limits.maxPerStageDescriptorSampledImages == kMaxDescriptorCount,
+        "hook clamps properties");
+
+  // vkGetPhysicalDeviceProperties2 + maintenance3 in the pNext chain.
+  ctx.down.GetPhysicalDeviceProperties2 = [](VkPhysicalDevice, VkPhysicalDeviceProperties2* out) {
+    out->properties.limits.maxPerStageDescriptorSampledImages = 0xffffffffu;
+    auto* maintenance = reinterpret_cast<VkPhysicalDeviceMaintenance3Properties*>(out->pNext);
+    maintenance->maxMemoryAllocationSize = 8ull * 1024 * 1024 * 1024;
+  };
+  VkPhysicalDeviceMaintenance3Properties maintenance{};
+  maintenance.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES;
+  VkPhysicalDeviceProperties2 props2{};
+  props2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+  props2.pNext = &maintenance;
+  hook_get_physical_device_properties2(&ctx, physical, &props2);
+  check(props2.properties.limits.maxPerStageDescriptorSampledImages == kMaxDescriptorCount,
+        "hook clamps properties2");
+  check(maintenance.maxMemoryAllocationSize == kMaxMemoryAllocationSize,
+        "hook clamps maintenance3");
+
+  // vkGetPhysicalDeviceFeatures2: BDA mask.
+  ctx.down.GetPhysicalDeviceFeatures2 = [](VkPhysicalDevice, VkPhysicalDeviceFeatures2* out) {
+    auto* bda = reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(out->pNext);
+    bda->bufferDeviceAddress = VK_TRUE;
+  };
+  VkPhysicalDeviceVulkan12Features vulkan12{};
+  vulkan12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+  VkPhysicalDeviceFeatures2 features{};
+  features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+  features.pNext = &vulkan12;
+  hook_get_physical_device_features2(&ctx, physical, &features);
+  check(vulkan12.bufferDeviceAddress == VK_FALSE, "hook masks bufferDeviceAddress");
+
+  // vkGetPhysicalDeviceMemoryProperties2: synthetic budget.
+  ctx.down.GetPhysicalDeviceMemoryProperties2 =
+      [](VkPhysicalDevice, VkPhysicalDeviceMemoryProperties2* out) {
+        out->memoryProperties.memoryHeapCount = 2;
+        out->memoryProperties.memoryHeaps[0].size = 1000;
+        out->memoryProperties.memoryHeaps[1].size = 2000;
+      };
+  VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{};
+  budget.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+  VkPhysicalDeviceMemoryProperties2 memory{};
+  memory.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+  memory.pNext = &budget;
+  hook_get_physical_device_memory_properties2(&ctx, physical, &memory);
+  check(budget.heapBudget[0] == 1000, "hook fills heap budget 0");
+  check(budget.heapBudget[1] == 2000, "hook fills heap budget 1");
+  check(budget.heapBudget[2] == 0, "hook clears unused heap budget");
+
+  // vkEnumerateDeviceExtensionProperties: append the synthetic extension and
+  // honour the two-call protocol.
+  ctx.down.EnumerateDeviceExtensionProperties =
+      [](VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* out) {
+        static const char* names[] = {"VK_KHR_swapchain", "VK_KHR_synchronization2"};
+        if (!out) {
+          *count = 2;
+          return VK_SUCCESS;
+        }
+        const uint32_t n = *count < 2 ? *count : 2;
+        for (uint32_t i = 0; i < n; ++i) {
+          std::memset(&out[i], 0, sizeof(out[i]));
+          std::strncpy(out[i].extensionName, names[i], sizeof(out[i].extensionName) - 1);
+          out[i].specVersion = 1;
+        }
+        *count = n;
+        return n < 2 ? VK_INCOMPLETE : VK_SUCCESS;
+      };
+
+  uint32_t count = 0;
+  check(hook_enumerate_device_extension_properties(&ctx, physical, nullptr, &count, nullptr) ==
+            VK_SUCCESS,
+        "extension count query");
+  check(count == 3, "extension count includes synthetic entry");
+
+  VkExtensionProperties list[8]{};
+  count = 8;
+  check(hook_enumerate_device_extension_properties(&ctx, physical, nullptr, &count, list) ==
+            VK_SUCCESS,
+        "extension list query");
+  check(count == 3, "extension list size");
+  check(std::strcmp(list[2].extensionName, "VK_EXT_memory_budget") == 0,
+        "extension list appends memory_budget");
+
+  // Driver-only enumeration (another layer) is untouched.
+  count = 8;
+  hook_enumerate_device_extension_properties(&ctx, physical, "VK_LAYER_test", &count, list);
+  check(count == 2, "other layer enumeration untouched");
+
+  // The loader queries our own layer by name and must see only what the layer
+  // contributes, not the driver's list.
+  count = 8;
+  check(hook_enumerate_device_extension_properties(&ctx, physical, kLayerName, &count, list) ==
+            VK_SUCCESS,
+        "own layer extension query succeeds");
+  check(count == 1, "own layer reports only synthetic extension");
+  check(std::strcmp(list[0].extensionName, "VK_EXT_memory_budget") == 0,
+        "own layer synthetic extension name");
+  count = 0;
+  list[0] = VkExtensionProperties{};
+  check(hook_enumerate_device_extension_properties(&ctx, physical, kLayerName, &count, list) ==
+            VK_INCOMPLETE,
+        "own layer reports incomplete for a short buffer");
+  check(count == 0, "own layer short buffer writes nothing");
+
+  // With the quirk disabled the layer contributes no extensions.
+  Quirks disabled;
+  disabled.enabled = false;
+  set_quirks_for_test(disabled);
+  count = 8;
+  check(hook_enumerate_device_extension_properties(&ctx, physical, kLayerName, &count, list) ==
+            VK_SUCCESS,
+        "disabled own layer query succeeds");
+  check(count == 0, "disabled own layer contributes nothing");
+  set_quirks_for_test(q);
+
+  set_quirks_for_test(Quirks{});
+}
+
+void test_spirv() {  std::vector<uint32_t> words = make_spirv();
   SpirvInfo info;
   check(spirv_analyze(words.data(), words.size() * sizeof(uint32_t), info), "spirv_analyze valid");
   check(info.valid, "spirv valid flag");
@@ -94,9 +344,13 @@ void test_spirv() {
 }  // namespace
 
 int main() {
+  // Keep self-test log files inside the build directory instead of $HOME.
+  setenv("PVRMINE_LOG_DIR", ".", 1);
   test_json();
   test_formats();
   test_spirv();
+  test_quirks();
+  test_hooks();
   if (g_failures) {
     std::fprintf(stderr, "%d test(s) failed\n", g_failures);
     return 1;

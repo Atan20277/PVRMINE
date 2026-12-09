@@ -47,6 +47,11 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_QueuePresentKHR(VkQueue, const VkPresentInf
 VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDeviceProperties2*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties2*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t*, VkExtensionProperties*);
 
 namespace {
 
@@ -67,6 +72,22 @@ const Entry kInstanceEntries[] = {
     {"vkEnumerateInstanceVersion", reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceVersion)},
     {"vkGetInstanceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr)},
     {"vkGetDeviceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr)},
+    {"vkGetPhysicalDeviceProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceProperties)},
+    {"vkGetPhysicalDeviceProperties2",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceProperties2)},
+    {"vkGetPhysicalDeviceProperties2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceProperties2)},
+    {"vkGetPhysicalDeviceFeatures2",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceFeatures2)},
+    {"vkGetPhysicalDeviceFeatures2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceFeatures2)},
+    {"vkGetPhysicalDeviceMemoryProperties2",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceMemoryProperties2)},
+    {"vkGetPhysicalDeviceMemoryProperties2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceMemoryProperties2)},
+    {"vkEnumerateDeviceExtensionProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_EnumerateDeviceExtensionProperties)},
 };
 
 const Entry kDeviceEntries[] = {
@@ -104,6 +125,12 @@ PFN_vkVoidFunction real_instance_fn(VkInstance instance, const char* name) {
   PFN_vkGetInstanceProcAddr gipa = real_gipa();
   if (!gipa) return nullptr;
   return gipa(instance, name);
+}
+
+template <typename T>
+T real_global(const char* name) {
+  if (auto fn = reinterpret_cast<T>(real_symbol(name))) return fn;
+  return reinterpret_cast<T>(real_instance_fn(nullptr, name));
 }
 
 }  // namespace
@@ -224,7 +251,10 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   }
   if (!next_create) return VK_ERROR_INITIALIZATION_FAILED;
 
-  const VkResult result = next_create(physical, create_info, allocator, device);
+  DeviceCreateInfoFilter filtered;
+  const VkDeviceCreateInfo* effective =
+      filter_synthetic_device_extensions(create_info, &filtered);
+  const VkResult result = next_create(physical, effective, allocator, device);
   if (result != VK_SUCCESS) return result;
 
   auto* ctx = new (std::nothrow) DeviceCtx();
@@ -278,6 +308,70 @@ PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
   DeviceCtx* ctx = find_device(device);
   if (ctx && ctx->gdpa) return ctx->gdpa(device, name);
   return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// M1 instance-level query wrappers
+// ---------------------------------------------------------------------------
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties(
+    VkPhysicalDevice physical, VkPhysicalDeviceProperties* props) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceProperties) {
+    hook_get_physical_device_properties(ctx, physical, props);
+    return;
+  }
+  auto fn = real_global<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
+  if (fn) fn(physical, props);
+}
+
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties2(
+    VkPhysicalDevice physical, VkPhysicalDeviceProperties2* props) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceProperties2) {
+    hook_get_physical_device_properties2(ctx, physical, props);
+    return;
+  }
+  auto fn = real_global<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2");
+  if (!fn) fn = real_global<PFN_vkGetPhysicalDeviceProperties2>("vkGetPhysicalDeviceProperties2KHR");
+  if (fn) fn(physical, props);
+}
+
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceFeatures2(
+    VkPhysicalDevice physical, VkPhysicalDeviceFeatures2* features) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceFeatures2) {
+    hook_get_physical_device_features2(ctx, physical, features);
+    return;
+  }
+  auto fn = real_global<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2");
+  if (!fn) fn = real_global<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2KHR");
+  if (fn) fn(physical, features);
+}
+
+VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceMemoryProperties2(
+    VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties2* props) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceMemoryProperties2) {
+    hook_get_physical_device_memory_properties2(ctx, physical, props);
+    return;
+  }
+  auto fn = real_global<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+      "vkGetPhysicalDeviceMemoryProperties2");
+  if (!fn) fn = real_global<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+      "vkGetPhysicalDeviceMemoryProperties2KHR");
+  if (fn) fn(physical, props);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL proxy_EnumerateDeviceExtensionProperties(
+    VkPhysicalDevice physical, const char* layer_name, uint32_t* count,
+    VkExtensionProperties* properties) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.EnumerateDeviceExtensionProperties) {
+    return hook_enumerate_device_extension_properties(ctx, physical, layer_name, count, properties);
+  }
+  auto fn = real_global<PFN_vkEnumerateDeviceExtensionProperties>(
+      "vkEnumerateDeviceExtensionProperties");
+  return fn ? fn(physical, layer_name, count, properties) : VK_ERROR_EXTENSION_NOT_PRESENT;
 }
 
 // ---------------------------------------------------------------------------
@@ -435,6 +529,40 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
 PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkFreeMemory(
     VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
   proxy_FreeMemory(device, memory, allocator);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties(
+    VkPhysicalDevice physical, VkPhysicalDeviceProperties* props) {
+  proxy_GetPhysicalDeviceProperties(physical, props);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(
+    VkPhysicalDevice physical, VkPhysicalDeviceProperties2* props) {
+  proxy_GetPhysicalDeviceProperties2(physical, props);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2KHR(
+    VkPhysicalDevice physical, VkPhysicalDeviceProperties2* props) {
+  proxy_GetPhysicalDeviceProperties2(physical, props);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(
+    VkPhysicalDevice physical, VkPhysicalDeviceFeatures2* features) {
+  proxy_GetPhysicalDeviceFeatures2(physical, features);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2KHR(
+    VkPhysicalDevice physical, VkPhysicalDeviceFeatures2* features) {
+  proxy_GetPhysicalDeviceFeatures2(physical, features);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2(
+    VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties2* props) {
+  proxy_GetPhysicalDeviceMemoryProperties2(physical, props);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceMemoryProperties2KHR(
+    VkPhysicalDevice physical, VkPhysicalDeviceMemoryProperties2* props) {
+  proxy_GetPhysicalDeviceMemoryProperties2(physical, props);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperties(
+    VkPhysicalDevice physical, const char* layer_name, uint32_t* count,
+    VkExtensionProperties* properties) {
+  return proxy_EnumerateDeviceExtensionProperties(physical, layer_name, count, properties);
 }
 
 // ---------------------------------------------------------------------------

@@ -109,6 +109,12 @@ void build_instance_dispatch(InstanceCtx& inst) {
     down.GetPhysicalDeviceFeatures2 =
         resolve<PFN_vkGetPhysicalDeviceFeatures2>(gipa, instance, "vkGetPhysicalDeviceFeatures2KHR");
   }
+  down.GetPhysicalDeviceMemoryProperties2 = resolve<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+      gipa, instance, "vkGetPhysicalDeviceMemoryProperties2");
+  if (!down.GetPhysicalDeviceMemoryProperties2) {
+    down.GetPhysicalDeviceMemoryProperties2 = resolve<PFN_vkGetPhysicalDeviceMemoryProperties2>(
+        gipa, instance, "vkGetPhysicalDeviceMemoryProperties2KHR");
+  }
   down.GetPhysicalDeviceImageFormatProperties2 = resolve<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
       gipa, instance, "vkGetPhysicalDeviceImageFormatProperties2");
   if (!down.GetPhysicalDeviceImageFormatProperties2) {

@@ -1,12 +1,31 @@
 #pragma once
 
 #include "core/context.h"
+#include "core/quirks.h"
 
 namespace pvrmine {
+
+// The loader asks a layer for its own device extensions by passing the layer
+// name. Keep the name in one place so the layer and the core hooks agree.
+constexpr char kLayerName[] = "VK_LAYER_PVRMINE_interceptor";
 
 // Called by both entry points right after the instance/device was created.
 void on_instance_created(InstanceCtx* inst);
 void on_device_created(DeviceCtx* dev);
+
+// M1 capability shaping. These wrap the instance-level queries DXVK uses to
+// decide which code paths to take. They forward to the real driver first and
+// only modify the returned structures.
+void hook_get_physical_device_properties(InstanceCtx* inst, VkPhysicalDevice physical,
+                                         VkPhysicalDeviceProperties* props);
+void hook_get_physical_device_properties2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                          VkPhysicalDeviceProperties2* props);
+void hook_get_physical_device_features2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                        VkPhysicalDeviceFeatures2* features);
+void hook_get_physical_device_memory_properties2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                 VkPhysicalDeviceMemoryProperties2* props);VkResult hook_enumerate_device_extension_properties(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                    const char* layer_name, uint32_t* count,
+                                                    VkExtensionProperties* properties);
 
 // Shared, loader-agnostic implementations. The layer and the proxy are thin
 // wrappers that only resolve DeviceCtx and forward here.

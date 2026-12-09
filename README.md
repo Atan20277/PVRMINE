@@ -6,13 +6,15 @@ Vulkan interception and evidence collection for **PowerVR IMG BXM-8-256** on
 Android, targeting **Winlator Ludashi + DXVK** on a non-rooted
 **Redmi Note 14 5G (MediaTek Dimensity 7025, arm64-v8a)**.
 
-PVRMINE does not change rendering. It observes what DXVK asks the driver for,
-answers the question *"is this `VkFormat`, SPIR-V capability or barrier actually
-supported on this PowerVR driver?"*, and writes machine-readable evidence.
+PVRMINE does not replace the renderer. It observes what DXVK asks the driver
+for, answers the question *"is this `VkFormat`, SPIR-V capability or barrier
+actually supported on this PowerVR driver?"*, and in M1 corrects the capability
+lies that are provably wrong (plus an opt-in present-mode switch).
 
-Status: **M0** (injection, baseline, logging, packaging, CI).
+Status: **M1** (capability clamps, synthetic `VK_EXT_memory_budget`, optional
+BDA mask and present-mode override).
 
-Download: [v0.1.0-m0](https://github.com/Atan20277/PVRMINE/releases/tag/v0.1.0-m0)
+Download: [releases](https://github.com/Atan20277/PVRMINE/releases)
 — `pvrmine-arm64-v8a.zip` / `.tar.gz`, arm64-v8a, 16 KB page aligned.
 
 ---
@@ -39,21 +41,26 @@ DXVK -> Wine vulkan -> [Proxy libvulkan.so] -> real loader -> [Layer] -> Vortek/
                               caps | formats | SPIR-V | barriers | submit | logs
 ```
 
-Hooks in M0:
+Hooks in M1 (M0 recorder plus capability shaping):
 
 - `vkCreateInstance`, `vkCreateDevice`, `vkDestroyDevice`
 - `vkCreateImage` + exact `vkGetPhysicalDeviceImageFormatProperties2` query
 - `vkCreateShaderModule` + SPIR-V header/capability/entry-point parser, `.spv` dump
 - `vkCmdPipelineBarrier` and `vkCmdPipelineBarrier2` (sync2)
 - `vkQueueSubmit` / `vkQueueSubmit2` (crash correlation)
-- `vkQueuePresentKHR`, `vkCreateSwapchainKHR`
+- `vkQueuePresentKHR`, `vkCreateSwapchainKHR` (with present-mode override)
 - `vkAllocateMemory`
+- `vkGetPhysicalDeviceProperties` / `Properties2` (limit clamp)
+- `vkGetPhysicalDeviceFeatures2` (optional BDA mask)
+- `vkGetPhysicalDeviceMemoryProperties2` (synthetic memory budget)
+- `vkEnumerateDeviceExtensionProperties` (synthetic `VK_EXT_memory_budget`)
 
 At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
 physical device: name, driver, limits, features (1.0 through 1.3), extensions,
-memory heaps, and a PowerVR/DXVK format matrix.
+memory heaps, and a PowerVR/DXVK format matrix (including R11G11B10 and NV12).
 
-Everything is pass-through. `PVRMINE_DISABLE=1` makes both paths inert.
+M1 rewrites only the values the driver reported wrongly. `PVRMINE_DISABLE=1`
+makes both paths fully inert. See [docs/M1-QUIRKS.md](docs/M1-QUIRKS.md).
 
 ---
 
@@ -162,12 +169,14 @@ Baseline interpretation: [docs/BXM-BASELINE.md](docs/BXM-BASELINE.md).
 
 ## Safety and scope
 
-- Read-only: no image, shader, pipeline or barrier is modified.
+- The driver runs first; PVRMINE only adjusts the structures it returns.
 - No packet capture, no game memory patching, no root requirement.
 - Logs can grow quickly with shader-heavy games; disable individual categories
   with `PVRMINE_LOG_*` or remove old files.
-- M0 records; later milestones will add the quirk/rewrite layer once evidence
-  shows which capability is actually wrong on BXM-8-256.
+- `PVRMINE_DISABLE=1` disables every quirk and every log write.
+- M1 does not rewrite images, shaders, pipelines or barriers. A compositor-level
+  BGRA/RGBA or sRGB swap is outside what a Vulkan layer can fix; M1 gives you
+  the present-mode switch and the format evidence to prove it.
 
 Third-party headers: Vulkan-Headers (Apache-2.0) and SPIRV-Headers (MIT),
 fetched at a pinned `vulkan-sdk-1.4.363.0` tag.

@@ -4,6 +4,7 @@
 #include "common/log.h"
 #include "core/baseline.h"
 #include "core/format.h"
+#include "core/quirks.h"
 #include "core/spirv.h"
 
 #include <cstdint>
@@ -185,6 +186,81 @@ std::string entry_points_json(const SpirvInfo& info) {
   return json_array(out.data(), out.size());
 }
 
+// ---------------------------------------------------------------------------
+// M1 quirk helpers
+// ---------------------------------------------------------------------------
+
+template <typename T>
+T* chain_find(void* head, VkStructureType type) {
+  auto* node = static_cast<VkBaseOutStructure*>(head);
+  while (node) {
+    if (node->sType == type) return reinterpret_cast<T*>(node);
+    node = node->pNext;
+  }
+  return nullptr;
+}
+
+std::mutex g_quirk_log_mutex;
+bool g_limits_logged = false;
+bool g_budget_logged = false;
+bool g_bda_logged = false;
+
+void log_limits_once(const std::vector<std::string>& changes) {
+  if (changes.empty()) return;
+  std::lock_guard<std::mutex> lock(g_quirk_log_mutex);
+  if (g_limits_logged) return;
+  g_limits_logged = true;
+
+  std::vector<std::string> encoded;
+  encoded.reserve(changes.size());
+  for (const auto& change : changes) encoded.push_back(json_string(change));
+
+  std::string fields;
+  fields += "\"quirk\":\"clamp-limits\"";
+  fields += ",\"changes\":" + json_array(encoded.data(), encoded.size());
+  log_event("quirk", "apply", fields);
+  for (const auto& change : changes) log_line('I', "QUIRK clamp-limits %s", change.c_str());
+}
+
+void log_budget_once(uint32_t heaps) {
+  std::lock_guard<std::mutex> lock(g_quirk_log_mutex);
+  if (g_budget_logged) return;
+  g_budget_logged = true;
+  std::string fields;
+  fields += "\"quirk\":\"memory-budget\"";
+  fields += ",\"extension\":" + json_string(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+  fields += ",\"heaps\":" + json_u32(heaps);
+  log_event("quirk", "apply", fields);
+  log_line('I', "QUIRK memory-budget synthesised for %u heaps", heaps);
+}
+
+void log_bda_once() {
+  std::lock_guard<std::mutex> lock(g_quirk_log_mutex);
+  if (g_bda_logged) return;
+  g_bda_logged = true;
+  log_event("quirk", "apply", "\"quirk\":\"mask-bda\"");
+  log_line('I', "QUIRK mask-bda: reporting bufferDeviceAddress=false");
+}
+
+void fill_memory_budget(VkPhysicalDeviceMemoryProperties2* props) {
+  if (!props) return;
+  auto* budget = chain_find<VkPhysicalDeviceMemoryBudgetPropertiesEXT>(
+      props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT);
+  if (!budget) return;
+
+  const uint32_t heaps = props->memoryProperties.memoryHeapCount;
+  for (uint32_t i = 0; i < VK_MAX_MEMORY_HEAPS; ++i) {
+    if (i < heaps) {
+      budget->heapBudget[i] = props->memoryProperties.memoryHeaps[i].size;
+      budget->heapUsage[i] = 0;
+    } else {
+      budget->heapBudget[i] = 0;
+      budget->heapUsage[i] = 0;
+    }
+  }
+  log_budget_once(heaps);
+}
+
 }  // namespace
 
 void on_instance_created(InstanceCtx* inst) {
@@ -196,8 +272,169 @@ void on_instance_created(InstanceCtx* inst) {
 void on_device_created(DeviceCtx* dev) {
   if (!dev) return;
   log_init(dev->proxy ? "proxy" : "layer");
+  const Quirks& q = quirks();
+  if (q.enabled) {
+    std::string fields;
+    fields += "\"clampLimits\":" + json_bool(q.clamp_limits);
+    fields += ",\"memoryBudget\":" + json_bool(q.memory_budget);
+    fields += ",\"maskBda\":" + json_bool(q.mask_bda);
+    fields += ",\"presentModeSet\":" + json_bool(q.present_mode_set);
+    fields += ",\"presentMode\":" + json_u32(static_cast<uint32_t>(q.present_mode));
+    log_event("quirk", "config", fields);
+    log_line('I', "QUIRK config clamp=%d budget=%d maskBda=%d presentMode=%d/%u",
+             q.clamp_limits ? 1 : 0, q.memory_budget ? 1 : 0, q.mask_bda ? 1 : 0,
+             q.present_mode_set ? 1 : 0, static_cast<unsigned>(q.present_mode));
+  }
   capture_baseline(dev);
 }
+
+void hook_get_physical_device_properties(InstanceCtx* inst, VkPhysicalDevice physical,
+                                         VkPhysicalDeviceProperties* props) {
+  if (!inst || !inst->down.GetPhysicalDeviceProperties) return;
+  inst->down.GetPhysicalDeviceProperties(physical, props);
+  if (!props) return;
+
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.clamp_limits) return;
+
+  std::vector<std::string> changes;
+  clamp_device_limits(props->limits, &changes);
+  log_limits_once(changes);
+}
+
+void hook_get_physical_device_properties2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                          VkPhysicalDeviceProperties2* props) {
+  if (!inst || !inst->down.GetPhysicalDeviceProperties2) return;
+  inst->down.GetPhysicalDeviceProperties2(physical, props);
+  if (!props) return;
+
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.clamp_limits) return;
+
+  std::vector<std::string> changes;
+  clamp_device_limits(props->properties.limits, &changes);
+
+  if (auto* maintenance = chain_find<VkPhysicalDeviceMaintenance3Properties>(
+          props->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES)) {
+    clamp_maintenance3(*maintenance, &changes);
+  }
+  log_limits_once(changes);
+}
+
+void hook_get_physical_device_features2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                        VkPhysicalDeviceFeatures2* features) {
+  if (!inst || !inst->down.GetPhysicalDeviceFeatures2) return;
+  inst->down.GetPhysicalDeviceFeatures2(physical, features);
+  if (!features) return;
+
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.mask_bda) return;
+
+  bool masked = false;
+  if (auto* vulkan12 = chain_find<VkPhysicalDeviceVulkan12Features>(
+          features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)) {
+    if (vulkan12->bufferDeviceAddress) {
+      vulkan12->bufferDeviceAddress = VK_FALSE;
+      masked = true;
+    }
+  }
+  if (auto* bda = chain_find<VkPhysicalDeviceBufferDeviceAddressFeatures>(
+          features->pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES)) {
+    if (bda->bufferDeviceAddress) {
+      bda->bufferDeviceAddress = VK_FALSE;
+      masked = true;
+    }
+  }
+  if (masked) log_bda_once();
+}
+
+void hook_get_physical_device_memory_properties2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                 VkPhysicalDeviceMemoryProperties2* props) {
+  if (!inst || !inst->down.GetPhysicalDeviceMemoryProperties2) return;
+  inst->down.GetPhysicalDeviceMemoryProperties2(physical, props);
+  if (!props) return;
+
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.memory_budget) return;
+
+  fill_memory_budget(props);
+}
+
+VkResult hook_enumerate_device_extension_properties(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                    const char* layer_name, uint32_t* count,
+                                                    VkExtensionProperties* properties) {
+  if (!inst || !inst->down.EnumerateDeviceExtensionProperties) {
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
+  }
+  const auto synthetic = synthetic_device_extensions();
+  if (!count) {
+    return inst->down.EnumerateDeviceExtensionProperties(physical, layer_name, count, properties);
+  }
+
+  // The loader asks each layer for its own contributed extensions by passing
+  // that layer's name. Answer that query locally; do not forward our name to
+  // the ICD. A query for another layer is passed through untouched.
+  if (layer_name != nullptr) {
+    if (std::strcmp(layer_name, kLayerName) != 0) {
+      return inst->down.EnumerateDeviceExtensionProperties(physical, layer_name, count, properties);
+    }
+    if (synthetic.empty()) {
+      *count = 0;
+      return VK_SUCCESS;
+    }
+    if (!properties) {
+      *count = static_cast<uint32_t>(synthetic.size());
+      return VK_SUCCESS;
+    }
+    const uint32_t capacity = *count;
+    const uint32_t written = capacity < synthetic.size() ? capacity
+                                                         : static_cast<uint32_t>(synthetic.size());
+    for (uint32_t i = 0; i < written; ++i) properties[i] = synthetic[i];
+    *count = written;
+    return written < synthetic.size() ? VK_INCOMPLETE : VK_SUCCESS;
+  }
+
+  if (synthetic.empty()) {
+    return inst->down.EnumerateDeviceExtensionProperties(physical, layer_name, count, properties);
+  }
+
+  if (!properties) {
+    uint32_t driver_count = 0;
+    const VkResult result =
+        inst->down.EnumerateDeviceExtensionProperties(physical, layer_name, &driver_count, nullptr);
+    if (result != VK_SUCCESS) return result;
+    *count = driver_count + static_cast<uint32_t>(synthetic.size());
+    return VK_SUCCESS;
+  }
+
+  const uint32_t capacity = *count;
+  uint32_t written = capacity;
+  const VkResult result =
+      inst->down.EnumerateDeviceExtensionProperties(physical, layer_name, &written, properties);
+  if (result != VK_SUCCESS) {
+    *count = written;
+    return result;
+  }
+
+  // Never advertise an extension twice if a future driver starts exposing it.
+  uint32_t add = 0;
+  for (const auto& entry : synthetic) {
+    bool present = false;
+    for (uint32_t i = 0; i < written; ++i) {
+      if (!std::strcmp(properties[i].extensionName, entry.extensionName)) {
+        present = true;
+        break;
+      }
+    }
+    if (present) continue;
+    if (written + add >= capacity) break;
+    properties[written + add] = entry;
+    ++add;
+  }
+  *count = written + add;
+  return add < synthetic.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+
 
 VkResult hook_create_image(DeviceCtx* dev, const VkImageCreateInfo* ci,
                            const VkAllocationCallbacks* allocator, VkImage* image) {
@@ -507,7 +744,39 @@ VkResult hook_queue_present(DeviceCtx* dev, VkQueue queue, const VkPresentInfoKH
 VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* ci,
                                const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
   if (!dev || !ci || !dev->down.CreateSwapchainKHR) return VK_ERROR_INITIALIZATION_FAILED;
-  const VkResult result = dev->down.CreateSwapchainKHR(dev->device, ci, allocator, swapchain);
+
+  const Quirks& q = quirks();
+  const VkSwapchainCreateInfoKHR* effective = ci;
+  VkSwapchainCreateInfoKHR local{};
+  bool present_mode_rewritten = false;
+
+  if (q.enabled && q.present_mode_set) {
+    std::vector<VkPresentModeKHR> modes;
+    if (dev->inst && dev->inst->down.GetPhysicalDeviceSurfacePresentModesKHR && ci->surface) {
+      uint32_t mode_count = 0;
+      if (dev->inst->down.GetPhysicalDeviceSurfacePresentModesKHR(dev->physical, ci->surface,
+                                                                  &mode_count, nullptr) == VK_SUCCESS &&
+          mode_count > 0) {
+        modes.resize(mode_count);
+        if (dev->inst->down.GetPhysicalDeviceSurfacePresentModesKHR(
+                dev->physical, ci->surface, &mode_count, modes.data()) != VK_SUCCESS) {
+          modes.clear();
+        } else {
+          modes.resize(mode_count);
+        }
+      }
+    }
+    const VkPresentModeKHR chosen =
+        choose_present_mode(ci->presentMode, modes.data(), static_cast<uint32_t>(modes.size()),
+                            &present_mode_rewritten);
+    if (present_mode_rewritten) {
+      local = *ci;
+      local.presentMode = chosen;
+      effective = &local;
+    }
+  }
+
+  const VkResult result = dev->down.CreateSwapchainKHR(dev->device, effective, allocator, swapchain);
 
   if (log_enabled()) {
     std::string fields;
@@ -520,14 +789,21 @@ VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* c
     fields += ",\"imageSharingMode\":" + json_string(sharing_mode_name(ci->imageSharingMode));
     fields += ",\"preTransform\":" + json_u32(ci->preTransform);
     fields += ",\"compositeAlpha\":" + json_u32(ci->compositeAlpha);
-    fields += ",\"presentMode\":" + json_string(present_mode_name(ci->presentMode));
+    fields += ",\"presentMode\":" + json_string(present_mode_name(effective->presentMode));
+    fields += ",\"requestedPresentMode\":" + json_string(present_mode_name(ci->presentMode));
+    fields += ",\"presentModeRewritten\":" + json_bool(present_mode_rewritten);
     fields += ",\"clipped\":" + json_bool(ci->clipped);
     fields += ",\"result\":" + json_string(result_name(result));
     log_event("swapchain", "create", fields);
-    log_line('I', "SWAPCHAIN format=%s colorSpace=%s presentMode=%s %ux%u result=%s",
+    log_line('I', "SWAPCHAIN format=%s colorSpace=%s presentMode=%s%s %ux%u result=%s",
              format_name(ci->imageFormat).c_str(), color_space_name(ci->imageColorSpace).c_str(),
-             present_mode_name(ci->presentMode).c_str(), ci->imageExtent.width,
+             present_mode_name(effective->presentMode).c_str(),
+             present_mode_rewritten ? " (rewritten)" : "", ci->imageExtent.width,
              ci->imageExtent.height, result_name(result).c_str());
+    if (present_mode_rewritten) {
+      log_line('W', "QUIRK present-mode %s -> %s", present_mode_name(ci->presentMode).c_str(),
+               present_mode_name(effective->presentMode).c_str());
+    }
   }
   return result;
 }

@@ -39,6 +39,13 @@ D3D_FORMATS = {
     "VK_FORMAT_BC3_UNORM_BLOCK": "D3D BC3",
     "VK_FORMAT_BC3_SRGB_BLOCK": "D3D BC3 sRGB",
     "VK_FORMAT_BC7_UNORM_BLOCK": "D3D BC7",
+    "VK_FORMAT_B10G11R11_UFLOAT_PACK32": "HDR R11G11B10",
+    "VK_FORMAT_G8_B8R8_2PLANE_420_UNORM": "NV12 video plane (2-plane 4:2:0)",
+    "VK_FORMAT_1000156003": "NV12 video plane (alias id)",
+    "VK_FORMAT_R8_UNORM": "R8",
+    "VK_FORMAT_R16_SFLOAT": "R16F",
+    "VK_FORMAT_R16G16_UNORM": "R16G16",
+    "VK_FORMAT_R32_UINT": "R32_UINT",
 }
 
 
@@ -273,6 +280,52 @@ def section_sync(events):
     return lines
 
 
+def section_quirks(events):
+    configs = [e for e in events if e.get("cat") == "quirk" and e.get("event") == "config"]
+    applies = [e for e in events if e.get("cat") == "quirk" and e.get("event") == "apply"]
+    if not configs and not applies:
+        return []
+    lines = ["## M1 quirks", ""]
+    if configs:
+        cfg = configs[-1]
+        lines += [
+            "| Quirk | Enabled |",
+            "|---|---|",
+            f"| clamp-limits | {fmt_bool(cfg.get('clampLimits'))} |",
+            f"| memory-budget | {fmt_bool(cfg.get('memoryBudget'))} |",
+            f"| mask-bda | {fmt_bool(cfg.get('maskBda'))} |",
+            f"| present-mode override | {fmt_bool(cfg.get('presentModeSet'))} |",
+            "",
+        ]
+    if applies:
+        lines += ["### Applied", ""]
+        for event in applies:
+            quirk = event.get("quirk", "?")
+            if quirk == "clamp-limits":
+                changes = event.get("changes", [])
+                lines.append(f"- **{quirk}**: {len(changes)} value(s) clamped")
+                for change in changes[:12]:
+                    lines.append(f"  - `{change}`")
+            elif quirk == "memory-budget":
+                lines.append(
+                    f"- **{quirk}**: `{event.get('extension')}` for "
+                    f"{event.get('heaps', 0)} heap(s)"
+                )
+            else:
+                lines.append(f"- **{quirk}**")
+        lines.append("")
+    rewrites = [e for e in events if e.get("cat") == "swapchain" and e.get("presentModeRewritten")]
+    if rewrites:
+        lines += [
+            "> **Present mode rewritten:** "
+            + ", ".join(
+                f"`{e.get('requestedPresentMode')}` -> `{e.get('presentMode')}`" for e in rewrites[-5:]
+            ),
+            "",
+        ]
+    return lines
+
+
 def section_swapchains(events):
     swapchains = [e for e in events if e.get("cat") == "swapchain"]
     if not swapchains:
@@ -308,6 +361,7 @@ def build_report(log_dir):
     lines += section_images(events)
     lines += section_shaders(events)
     lines += section_sync(events)
+    lines += section_quirks(events)
     lines += section_swapchains(events)
     lines += [
         "## Next steps",
