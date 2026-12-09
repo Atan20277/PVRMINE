@@ -64,6 +64,10 @@ void test_json() {
 void test_formats() {
   check_equal(format_name(VK_FORMAT_B8G8R8A8_UNORM), "VK_FORMAT_B8G8R8A8_UNORM", "format_name BGRA8");
   check_equal(format_name(VK_FORMAT_D24_UNORM_S8_UINT), "VK_FORMAT_D24_UNORM_S8_UINT", "format_name D24S8");
+  check_equal(format_name(VK_FORMAT_B10G11R11_UFLOAT_PACK32),
+              "VK_FORMAT_B10G11R11_UFLOAT_PACK32", "format_name R11G11B10");
+  check_equal(format_name(VK_FORMAT_G8_B8R8_2PLANE_420_UNORM),
+              "VK_FORMAT_G8_B8R8_2PLANE_420_UNORM", "format_name NV12");
   check_equal(tiling_name(VK_IMAGE_TILING_OPTIMAL), "OPTIMAL", "tiling_name");
   check_equal(sample_count_name(VK_SAMPLE_COUNT_4_BIT), "4x", "sample_count_name");
 }
