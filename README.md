@@ -60,7 +60,9 @@ physical device: name, driver, limits, features (1.0 through 1.3), extensions,
 memory heaps, and a PowerVR/DXVK format matrix (including R11G11B10 and NV12).
 
 M1 rewrites only the values the driver reported wrongly. `PVRMINE_DISABLE=1`
-makes both paths fully inert. See [docs/M1-QUIRKS.md](docs/M1-QUIRKS.md).
+makes both paths fully inert. See [docs/M1-QUIRKS.md](docs/M1-QUIRKS.md) for
+the quirks and [docs/FINDINGS-TH.md](docs/FINDINGS-TH.md) for the Thai summary
+of the real BXM-8-256 log analysis.
 
 ---
 
@@ -141,6 +143,10 @@ See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
 | `PVRMINE_LOG_IMAGES` | `1` | Log every `vkCreateImage`. |
 | `PVRMINE_LOG_SHADERS` | `1` | Parse/dump each unique SPIR-V module. |
 | `PVRMINE_LOG_BARRIERS` | `1` | Log barrier records (sampled after 200). |
+| `PVRMINE_CLAMP_LIMITS` | `1` | M1: clamp inflated descriptor/allocation limits. |
+| `PVRMINE_MEMORY_BUDGET` | `1` | M1: synthesize `VK_EXT_memory_budget`. |
+| `PVRMINE_MASK_BDA` | `0` | M1: report `bufferDeviceAddress=false`. |
+| `PVRMINE_PRESENT_MODE` | unset | M1: `fifo`, `immediate` or `mailbox`. |
 
 ---
 
