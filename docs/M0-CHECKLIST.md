@@ -2,13 +2,13 @@
 
 ## CI
 
-- [ ] `build.yml` green on `main`
-- [ ] artifact contains `libVkLayer_pvrmine.so` and `libvulkan_pvrmine.so`
-- [ ] both are `arm64-v8a` and every `PT_LOAD` is aligned `0x4000`
-- [ ] layer exports `vkNegotiateLoaderLayerInterfaceVersion`
-- [ ] proxy exports `vkCreateInstance`, `vk_icdGetInstanceProcAddr`,
+- [x] `build.yml` green on `main`
+- [x] artifact contains `libVkLayer_pvrmine.so` and `libvulkan_pvrmine.so`
+- [x] both are `arm64-v8a` and every `PT_LOAD` is aligned `0x4000`
+- [x] layer exports `vkNegotiateLoaderLayerInterfaceVersion`
+- [x] proxy exports `vkCreateInstance`, `vk_icdGetInstanceProcAddr`,
       `vkCmdPipelineBarrier2KHR`
-- [ ] host tests pass
+- [x] host tests pass
 
 ## Proxy on BXM-8-256
 

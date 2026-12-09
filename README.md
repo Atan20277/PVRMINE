@@ -1,5 +1,7 @@
 # PVRMINE
 
+[![build](https://github.com/Atan20277/PVRMINE/actions/workflows/build.yml/badge.svg)](https://github.com/Atan20277/PVRMINE/actions/workflows/build.yml)
+
 Vulkan interception and evidence collection for **PowerVR IMG BXM-8-256** on
 Android, targeting **Winlator Ludashi + DXVK** on a non-rooted
 **Redmi Note 14 5G (MediaTek Dimensity 7025, arm64-v8a)**.
@@ -9,6 +11,9 @@ answers the question *"is this `VkFormat`, SPIR-V capability or barrier actually
 supported on this PowerVR driver?"*, and writes machine-readable evidence.
 
 Status: **M0** (injection, baseline, logging, packaging, CI).
+
+Download: [v0.1.0-m0](https://github.com/Atan20277/PVRMINE/releases/tag/v0.1.0-m0)
+— `pvrmine-arm64-v8a.zip` / `.tar.gz`, arm64-v8a, 16 KB page aligned.
 
 ---
 
@@ -68,8 +73,10 @@ pkg install clang cmake ninja
 ./build.sh host
 ```
 
-The host build compiles the same core, the layer and the proxy, and runs unit
-tests for JSON, format naming and the SPIR-V parser.
+The host build compiles the same core, the layer and the proxy, then runs unit
+tests for JSON, format naming and the SPIR-V parser, plus an end-to-end proxy
+smoke test against a fake Vulkan library (forwarding counters and
+`PVRMINE_DISABLE=1` inertness).
 
 ### Android cross build
 
