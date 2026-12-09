@@ -109,3 +109,67 @@ PVRMINE_DISABLE=1 ./run-game
 - ชื่อเกมและเวอร์ชัน DXVK ที่ใช้
 - `adb logcat -s PVRMINE` ช่วง crash (ถ้าทำได้)
 - screenshot อาการจอเขียว (เขียวทั้งจอ หรือเฉพาะวิดีโอ/UI)
+
+---
+
+# อัปเดต M2 — log 5007 (169 วินาที)
+
+รันด้วย `PVRMINE_MASK_BDA=1` + `PVRMINE_PRESENT_MODE=fifo`:
+
+| รายการ | ค่า |
+|---|---|
+| events | 36,021 ใน 169.1 วินาที |
+| submit begin/end | 15,965 / 15,965 — **ไม่ crash แล้ว** |
+| ผลลัพธ์ที่ไม่ใช่ `VK_SUCCESS` | **0** |
+| presents | 1,539 ใน 158.7 วินาที (~9.7 fps) |
+| swapchain | 3 อัน เป็น `B8G8R8A8_UNORM` + `SRGB_NONLINEAR` 800x600 |
+| shader ไม่ซ้ำ | 191 |
+
+สรุป: crash ที่ submit 1495 หายไปหลัง mask BDA + FIFO และไม่มี API ใดล้มเหลว
+เหลือปัญหาเดียวคือ **ภาพเขียว** ซึ่งเป็นการเพี้ยนของสี ไม่ใช่ API error
+
+หลักฐานภาพ: screenshot 2026-12-09 07:51 บริเวณหน้าต่างเกมเป็นสีเขียวทึบ
+(~RGB 2,78,2 ในสีที่พบมากที่สุด) มีเนื้อหาแดง/เหลืองเล็กน้อยอยู่ข้างใน
+
+เส้นทาง present ไม่ได้ใช้ `vkCmdBlitImage` ตรง ๆ แต่ DXVK ใช้ fragment shader
+ของ swapchain blitter (hash `0x06338e06016127a6`, variant `0x6a5594164410d595`)
+อ่าน swapchain ด้วย `OpImageFetch` แล้วเขียน `o_color` ดังนั้นสีสุดท้ายขึ้นกับ
+shader/pipeline นี้และการจัดการ BGRA/RGBA ของ compositor
+
+## สวิตช์ M2 (ปิดทั้งหมดโดยค่าเริ่มต้น)
+
+| env | ค่าเริ่มต้น | ผล |
+|---|---|---|
+| `PVRMINE_SURFACE_FORMAT` | ไม่ตั้ง | บังคับ format ที่ต้องการ เช่น `bgra8`, `rgba8`, `rgba16f` |
+| `PVRMINE_SURFACE_FORMAT_HIDE` | `1` | ซ่อน format 8-bit คู่แข่ง เพื่อบังคับให้ DXVK เลือก |
+| `PVRMINE_SHADER_SWIZZLE` | ไม่ตั้ง | สลับ component ของ fragment output เช่น `bgra` |
+| `PVRMINE_SWIZZLE_HASH` | `0` | จำกัดการแก้ที่ shader hash เดียว |
+| `PVRMINE_SWIZZLE_ALL` | `0` | แก้ทุก vec4 output (รวม blit ของ Winlator) |
+| `PVRMINE_MASK_EXT` | ไม่ตั้ง | ซ่อน device extension ที่ระบุ (คั่นด้วย comma) |
+| `PVRMINE_DUMP_FRAME` | `0` | dump ภาพ present ลำดับที่ N เป็น PPM |
+| `PVRMINE_DUMP_ADD_TRANSFER` | `1` | เพิ่ม `TRANSFER_SRC` ให้ swapchain ตอน dump |
+
+## ลำดับทดลอง
+
+```bash
+# 1. ภาพใน swapchain เขียวหรือยัง? (ดู frame-300.ppm และ event "dump")
+PVRMINE_DUMP_FRAME=300 ./run-game
+
+# 2. สลับ format ที่ DXVK เลือก
+PVRMINE_SURFACE_FORMAT=bgra8 ./run-game
+PVRMINE_SURFACE_FORMAT=rgba8 ./run-game
+
+# 3. สลับ R/B ใน present shader
+PVRMINE_SHADER_SWIZZLE=bgra ./run-game
+
+# 4. เจาะจง shader
+PVRMINE_SHADER_SWIZZLE=bgra PVRMINE_SWIZZLE_HASH=0x06338e06016127a6 ./run-game
+
+# 5. blit path ของ Winlator
+PVRMINE_SHADER_SWIZZLE=bgra PVRMINE_SWIZZLE_ALL=1 ./run-game
+```
+
+ถ้า `frame-N.ppm` ถูกต้องแต่จอยังเขียว = ปัญหาอยู่ที่ present/compositor
+ถ้า PPM เขียวตั้งแต่ต้น = ปัญหาอยู่ก่อน present (render target / NV12 / decode)
+
+รายละเอียดเพิ่มเติม: [M2-COLOR.md](M2-COLOR.md)

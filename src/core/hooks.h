@@ -27,6 +27,16 @@ void hook_get_physical_device_memory_properties2(InstanceCtx* inst, VkPhysicalDe
                                                     const char* layer_name, uint32_t* count,
                                                     VkExtensionProperties* properties);
 
+// M2: surface format shaping. Both entry points reorder and (optionally) hide
+// formats so DXVK cannot pick a format the PowerVR WSI mishandles.
+VkResult hook_get_physical_device_surface_formats(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                  VkSurfaceKHR surface, uint32_t* count,
+                                                  VkSurfaceFormatKHR* formats);
+VkResult hook_get_physical_device_surface_formats2(InstanceCtx* inst, VkPhysicalDevice physical,
+                                                   const VkPhysicalDeviceSurfaceInfo2KHR* info,
+                                                   uint32_t* count,
+                                                   VkSurfaceFormat2KHR* formats);
+
 // Shared, loader-agnostic implementations. The layer and the proxy are thin
 // wrappers that only resolve DeviceCtx and forward here.
 VkResult hook_create_image(DeviceCtx* dev, const VkImageCreateInfo* create_info,
@@ -53,6 +63,9 @@ VkResult hook_queue_submit2(DeviceCtx* dev, VkQueue queue, uint32_t submit_count
 VkResult hook_queue_present(DeviceCtx* dev, VkQueue queue, const VkPresentInfoKHR* present_info);
 VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* create_info,
                                const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain);
+void hook_destroy_swapchain(DeviceCtx* dev, VkSwapchainKHR swapchain,
+                            const VkAllocationCallbacks* allocator);
+void hook_on_device_destroy(DeviceCtx* dev);
 VkResult hook_allocate_memory(DeviceCtx* dev, const VkMemoryAllocateInfo* alloc_info,
                               const VkAllocationCallbacks* allocator, VkDeviceMemory* memory);
 void hook_free_memory(DeviceCtx* dev, VkDeviceMemory memory, const VkAllocationCallbacks* allocator);

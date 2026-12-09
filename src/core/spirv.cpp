@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <sstream>
+#include <unordered_map>
 
 namespace pvrmine {
 namespace {
@@ -241,6 +242,244 @@ std::string spirv_version_string(uint32_t version) {
   const uint32_t major = (version >> 16) & 0xffu;
   const uint32_t minor = (version >> 8) & 0xffu;
   return std::to_string(major) + "." + std::to_string(minor);
+}
+
+// ---------------------------------------------------------------------------
+// M2 output swizzle
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr uint16_t kSwzOpEntryPoint = 15;
+constexpr uint16_t kSwzOpTypeFloat = 22;
+constexpr uint16_t kSwzOpTypeVector = 23;
+constexpr uint16_t kSwzOpTypePointer = 32;
+constexpr uint16_t kSwzOpConstant = 43;
+constexpr uint16_t kSwzOpFunction = 54;
+constexpr uint16_t kSwzOpVariable = 59;
+constexpr uint16_t kSwzOpStore = 62;
+constexpr uint16_t kSwzOpDecorate = 71;
+constexpr uint16_t kSwzOpCompositeConstruct = 80;
+constexpr uint16_t kSwzOpCompositeExtract = 81;
+constexpr uint16_t kSwzOpImageFetch = 95;
+constexpr uint32_t kSwzStorageOutput = 3;
+constexpr uint32_t kSwzDecorationBuiltIn = 11;
+constexpr uint32_t kSwzDecorationLocation = 30;
+constexpr uint32_t kSwzExecutionFragment = 4;
+
+struct SwzPointer {
+  uint32_t storage = 0;
+  uint32_t pointee = 0;
+};
+
+void emit_instruction(std::vector<uint32_t>& code, uint16_t opcode, uint16_t word_count) {
+  code.push_back((static_cast<uint32_t>(word_count) << 16) | opcode);
+}
+
+}  // namespace
+
+SpirvSwizzleResult spirv_swizzle_fragment_output(const void* data, size_t size,
+                                                 const uint8_t comp[4],
+                                                 bool require_present_signature) {
+  SpirvSwizzleResult out;
+  if (!data || !comp || size < 5 * sizeof(uint32_t) || (size % sizeof(uint32_t)) != 0) {
+    out.reason = "not a SPIR-V blob";
+    return out;
+  }
+  const uint32_t* code = static_cast<const uint32_t*>(data);
+  const size_t words = size / sizeof(uint32_t);
+  if (code[0] != 0x07230203u) {
+    out.reason = "bad magic";
+    return out;
+  }
+  out.parsed = true;
+  out.code.assign(code, code + words);
+
+  std::unordered_map<uint32_t, SwzPointer> pointers;
+  std::unordered_map<uint32_t, int32_t> locations;
+  std::unordered_map<uint32_t, int32_t> builtins;
+  std::vector<std::pair<uint32_t, uint32_t>> output_candidates;  // var, pointee
+
+  bool fragment = false;
+  bool has_fetch = false;
+  uint32_t float_type = 0;
+  uint32_t vec4_type = 0;
+
+  size_t cursor = 5;
+  while (cursor < words) {
+    const uint32_t first = code[cursor];
+    const uint16_t wc = static_cast<uint16_t>(first >> 16);
+    const uint16_t op = static_cast<uint16_t>(first & 0xffffu);
+    if (wc == 0 || cursor + wc > words) {
+      out.reason = "truncated instruction stream";
+      out.parsed = false;
+      return out;
+    }
+    const uint32_t* w = code + cursor;
+    switch (op) {
+      case kSwzOpEntryPoint:
+        if (wc >= 4 && w[1] == kSwzExecutionFragment) fragment = true;
+        break;
+      case kSwzOpDecorate:
+        if (wc >= 3) {
+          if (w[2] == kSwzDecorationLocation && wc >= 4) {
+            locations[w[1]] = static_cast<int32_t>(w[3]);
+          } else if (w[2] == kSwzDecorationBuiltIn && wc >= 4) {
+            builtins[w[1]] = static_cast<int32_t>(w[3]);
+          }
+        }
+        break;
+      case kSwzOpTypeFloat:
+        if (wc >= 3 && w[2] == 32) float_type = w[1];
+        break;
+      case kSwzOpTypeVector:
+        if (wc >= 4 && w[3] == 4 && float_type != 0 && w[2] == float_type) vec4_type = w[1];
+        break;
+      case kSwzOpTypePointer:
+        if (wc >= 4) pointers[w[1]] = SwzPointer{w[2], w[3]};
+        break;
+      case kSwzOpVariable:
+        if (wc >= 4 && w[3] == kSwzStorageOutput) {
+          auto ptr = pointers.find(w[1]);
+          if (ptr != pointers.end() && vec4_type != 0 && ptr->second.pointee == vec4_type) {
+            output_candidates.emplace_back(w[2], ptr->second.pointee);
+          }
+        }
+        break;
+      case kSwzOpImageFetch:
+        has_fetch = true;
+        break;
+      default:
+        break;
+    }
+    cursor += wc;
+  }
+
+  out.present_like = fragment && has_fetch && output_candidates.size() == 1;
+
+  // Keep only the first colour output. MRT attachments other than location 0
+  // are game rendering targets, not the presented image.
+  uint32_t output_var = 0;
+  for (const auto& candidate : output_candidates) {
+    const auto loc = locations.find(candidate.first);
+    const auto bi = builtins.find(candidate.first);
+    if (bi != builtins.end()) continue;
+    if (loc != locations.end() && loc->second != 0) continue;
+    output_var = candidate.first;
+    break;
+  }
+  if (!fragment) {
+    out.reason = "not a fragment shader";
+    return out;
+  }
+  if (output_var == 0) {
+    out.reason = "no single vec4 location-0 output";
+    return out;
+  }
+  if (require_present_signature && !out.present_like) {
+    out.reason = "does not match the present-shader signature";
+    return out;
+  }
+  if (float_type == 0 || vec4_type == 0) {
+    out.reason = "no float/vec4 type";
+    return out;
+  }
+
+  uint32_t next_id = code[3] == 0 ? 1u : code[3];
+
+  struct GlobalInsert {
+    std::vector<uint32_t> words;
+    uint32_t id = 0;
+  };
+  std::vector<GlobalInsert> globals;
+  auto add_global = [&](std::vector<uint32_t> ins, uint32_t id) -> uint32_t {
+    globals.push_back(GlobalInsert{std::move(ins), id});
+    return id;
+  };
+
+  std::unordered_map<uint32_t, uint32_t> float_constants;
+  for (int i = 0; i < 4; ++i) {
+    const uint8_t c = comp[i];
+    if (c == 4 || c == 5) {
+      if (float_constants.find(c) == float_constants.end()) {
+        const uint32_t id = next_id++;
+        std::vector<uint32_t> ins;
+        emit_instruction(ins, kSwzOpConstant, 4);
+        ins.push_back(float_type);
+        ins.push_back(id);
+        ins.push_back(c == 4 ? 0x3f800000u : 0x00000000u);
+        add_global(std::move(ins), id);
+        float_constants[c] = id;
+      }
+    }
+  }
+
+  std::vector<uint32_t> rebuilt;
+  rebuilt.reserve(words);
+  rebuilt.insert(rebuilt.end(), code, code + 5);
+  bool inserted_globals = false;
+  bool changed = false;
+
+  cursor = 5;
+  while (cursor < words) {
+    const uint32_t first = code[cursor];
+    const uint16_t wc = static_cast<uint16_t>(first >> 16);
+    const uint16_t op = static_cast<uint16_t>(first & 0xffffu);
+
+    if (!inserted_globals && op == kSwzOpFunction) {
+      for (const auto& global : globals) {
+        rebuilt.insert(rebuilt.end(), global.words.begin(), global.words.end());
+      }
+      inserted_globals = true;
+    }
+
+    if (op == kSwzOpStore && wc >= 3 && code[cursor + 1] == output_var) {
+      const uint32_t value = code[cursor + 2];
+      uint32_t constituents[4] = {0, 0, 0, 0};
+      for (int i = 0; i < 4; ++i) {
+        const uint8_t c = comp[i];
+        if (c < 4) {
+          const uint32_t id = next_id++;
+          // OpCompositeExtract %float %id %value c
+          const uint32_t w0 = (5u << 16) | kSwzOpCompositeExtract;
+          rebuilt.push_back(w0);
+          rebuilt.push_back(float_type);
+          rebuilt.push_back(id);
+          rebuilt.push_back(value);
+          rebuilt.push_back(c);  // OpCompositeExtract index is a literal, not an id.
+          constituents[i] = id;
+        } else {
+          constituents[i] = float_constants[c];
+        }
+      }
+      const uint32_t new_value = next_id++;
+      // OpCompositeConstruct %v4float %id %r %g %b %a
+      rebuilt.push_back((7u << 16) | kSwzOpCompositeConstruct);
+      rebuilt.push_back(vec4_type);
+      rebuilt.push_back(new_value);
+      for (int i = 0; i < 4; ++i) rebuilt.push_back(constituents[i]);
+      // OpStore %output %new_value
+      rebuilt.push_back((3u << 16) | kSwzOpStore);
+      rebuilt.push_back(output_var);
+      rebuilt.push_back(new_value);
+      changed = true;
+    } else {
+      rebuilt.insert(rebuilt.end(), code + cursor, code + cursor + wc);
+    }
+    cursor += wc;
+  }
+
+  if (!inserted_globals) {
+    // No OpFunction: leave byte-identical and do not pretend it was patched.
+    out.reason = "no function body";
+    out.changed = false;
+    return out;
+  }
+
+  rebuilt[3] = next_id;
+  out.code = std::move(rebuilt);
+  out.changed = changed;
+  if (!changed) out.reason = "no store to the selected output";
+  return out;
 }
 
 }  // namespace pvrmine

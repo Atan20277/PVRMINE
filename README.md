@@ -53,7 +53,9 @@ Hooks in M1 (M0 recorder plus capability shaping):
 - `vkGetPhysicalDeviceProperties` / `Properties2` (limit clamp)
 - `vkGetPhysicalDeviceFeatures2` (optional BDA mask)
 - `vkGetPhysicalDeviceMemoryProperties2` (synthetic memory budget)
-- `vkEnumerateDeviceExtensionProperties` (synthetic `VK_EXT_memory_budget`)
+- `vkEnumerateDeviceExtensionProperties` (synthetic `VK_EXT_memory_budget`, M2 masking)
+- `vkGetPhysicalDeviceSurfaceFormatsKHR` / `Formats2KHR` (M2 format shaping)
+- `vkCreateShaderModule` M2 output swizzle, `vkDestroySwapchainKHR` bookkeeping
 
 At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
 physical device: name, driver, limits, features (1.0 through 1.3), extensions,
@@ -63,6 +65,11 @@ M1 rewrites only the values the driver reported wrongly. `PVRMINE_DISABLE=1`
 makes both paths fully inert. See [docs/M1-QUIRKS.md](docs/M1-QUIRKS.md) for
 the quirks and [docs/FINDINGS-TH.md](docs/FINDINGS-TH.md) for the Thai summary
 of the real BXM-8-256 log analysis.
+
+M2 adds evidence-driven colour diagnostics and remedies: surface-format
+shaping, SPIR-V fragment-output swizzle, device-extension masking, and a
+one-shot presented-frame dump. Every M2 knob is off by default. See
+[docs/M2-COLOR.md](docs/M2-COLOR.md).
 
 ---
 
@@ -147,6 +154,14 @@ See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
 | `PVRMINE_MEMORY_BUDGET` | `1` | M1: synthesize `VK_EXT_memory_budget`. |
 | `PVRMINE_MASK_BDA` | `0` | M1: report `bufferDeviceAddress=false`. |
 | `PVRMINE_PRESENT_MODE` | unset | M1: `fifo`, `immediate` or `mailbox`. |
+| `PVRMINE_SURFACE_FORMAT` | unset | M2: preferred `VK_FORMAT_*` or alias (`bgra8`, `rgba8`, `rgba16f`, ...). |
+| `PVRMINE_SURFACE_FORMAT_HIDE` | `1` | M2: hide competing 8-bit formats when a surface format is set. |
+| `PVRMINE_SHADER_SWIZZLE` | unset | M2: patch fragment output, e.g. `bgra` (swap R/B), `rgba`, `1bgr`. |
+| `PVRMINE_SWIZZLE_HASH` | `0` | M2: restrict the swizzle to one decimal or `0x` SPIR-V hash. |
+| `PVRMINE_SWIZZLE_ALL` | `0` | M2: patch every vec4 location-0 fragment output, not just the present shader. |
+| `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide (e.g. `VK_KHR_synchronization2`). |
+| `PVRMINE_DUMP_FRAME` | `0` | M2: dump this 1-based presented frame to `<logdir>/frame-N.ppm`. |
+| `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` to the swapchain when dumping is enabled. |
 
 ---
 

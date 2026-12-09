@@ -44,6 +44,8 @@ VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceProperties2(VkPhysicalDevice, 
 VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
 VKAPI_ATTR void VKAPI_CALL layer_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties2*);
 VKAPI_ATTR VkResult VKAPI_CALL layer_EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t*, VkExtensionProperties*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t*, VkSurfaceFormatKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice, const VkPhysicalDeviceSurfaceInfo2KHR*, uint32_t*, VkSurfaceFormat2KHR*);
 
 namespace {
 
@@ -57,6 +59,7 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit(VkQueue, uint32_t, const VkSubm
 VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence);
 VKAPI_ATTR VkResult VKAPI_CALL layer_QueuePresentKHR(VkQueue, const VkPresentInfoKHR*);
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
+VKAPI_ATTR void VKAPI_CALL layer_DestroySwapchainKHR(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*);
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL layer_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 
@@ -87,6 +90,33 @@ const NameEntry kInstanceEntries[] = {
      reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties2)},
     {"vkEnumerateDeviceExtensionProperties",
      reinterpret_cast<PFN_vkVoidFunction>(layer_EnumerateDeviceExtensionProperties)},
+    {"vkGetPhysicalDeviceSurfaceFormatsKHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormatsKHR)},
+    {"vkGetPhysicalDeviceSurfaceFormats2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormats2KHR)},
+};
+
+const NameEntry kPhysicalDeviceEntries[] = {
+    {"vkGetPhysicalDeviceProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties)},
+    {"vkGetPhysicalDeviceProperties2",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties2)},
+    {"vkGetPhysicalDeviceProperties2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceProperties2)},
+    {"vkGetPhysicalDeviceFeatures2",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures2)},
+    {"vkGetPhysicalDeviceFeatures2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceFeatures2)},
+    {"vkGetPhysicalDeviceMemoryProperties2",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties2)},
+    {"vkGetPhysicalDeviceMemoryProperties2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceMemoryProperties2)},
+    {"vkEnumerateDeviceExtensionProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_EnumerateDeviceExtensionProperties)},
+    {"vkGetPhysicalDeviceSurfaceFormatsKHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormatsKHR)},
+    {"vkGetPhysicalDeviceSurfaceFormats2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_GetPhysicalDeviceSurfaceFormats2KHR)},
 };
 
 const NameEntry kDeviceEntries[] = {
@@ -103,6 +133,7 @@ const NameEntry kDeviceEntries[] = {
     {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(layer_QueueSubmit2)},
     {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(layer_QueuePresentKHR)},
     {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSwapchainKHR)},
+    {"vkDestroySwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroySwapchainKHR)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_FreeMemory)},
 };
@@ -147,6 +178,11 @@ PFN_vkVoidFunction next_instance_fn(VkInstance instance, const char* name) {
 }
 
 PFN_vkVoidFunction VKAPI_CALL layer_GetPhysicalDeviceProcAddr(VkInstance instance, const char* name) {
+  if (auto fn = find_entry(kPhysicalDeviceEntries,
+                           sizeof(kPhysicalDeviceEntries) / sizeof(kPhysicalDeviceEntries[0]),
+                           name)) {
+    return fn;
+  }
   InstanceCtx* ctx = find_instance(instance);
   if (ctx && ctx->GetPhysicalDeviceProcAddr) {
     return ctx->GetPhysicalDeviceProcAddr(instance, name);
@@ -226,6 +262,30 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_EnumerateDeviceExtensionProperties(
   auto fn = resolve_global<PFN_vkEnumerateDeviceExtensionProperties>(
       "vkEnumerateDeviceExtensionProperties");
   return fn ? fn(physical, layer_name, count, properties) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceFormatsKHR(
+    VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t* count,
+    VkSurfaceFormatKHR* formats) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceSurfaceFormatsKHR) {
+    return hook_get_physical_device_surface_formats(ctx, physical, surface, count, formats);
+  }
+  auto fn = resolve_global<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
+      "vkGetPhysicalDeviceSurfaceFormatsKHR");
+  return fn ? fn(physical, surface, count, formats) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_GetPhysicalDeviceSurfaceFormats2KHR(
+    VkPhysicalDevice physical, const VkPhysicalDeviceSurfaceInfo2KHR* info, uint32_t* count,
+    VkSurfaceFormat2KHR* formats) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceSurfaceFormats2KHR) {
+    return hook_get_physical_device_surface_formats2(ctx, physical, info, count, formats);
+  }
+  auto fn = resolve_global<PFN_vkGetPhysicalDeviceSurfaceFormats2KHR>(
+      "vkGetPhysicalDeviceSurfaceFormats2KHR");
+  return fn ? fn(physical, info, count, formats) : VK_ERROR_EXTENSION_NOT_PRESENT;
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +418,7 @@ PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
   DeviceCtx* ctx = find_device(device);
   if (ctx) {
     auto destroy = ctx->down.DestroyDevice;
+    hook_on_device_destroy(ctx);
     unregister_device(device);
     if (destroy) destroy(device, allocator);
     delete ctx;
@@ -459,6 +520,11 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(
   DeviceCtx* ctx = device_for(device);
   if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
   return hook_create_swapchain(ctx, ci, allocator, swapchain);
+}
+VKAPI_ATTR void VKAPI_CALL layer_DestroySwapchainKHR(
+    VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_swapchain(ctx, swapchain, allocator);
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,

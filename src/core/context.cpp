@@ -126,6 +126,8 @@ void build_instance_dispatch(InstanceCtx& inst) {
       gipa, instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
   down.GetPhysicalDeviceSurfaceFormatsKHR = resolve<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
       gipa, instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+  down.GetPhysicalDeviceSurfaceFormats2KHR = resolve<PFN_vkGetPhysicalDeviceSurfaceFormats2KHR>(
+      gipa, instance, "vkGetPhysicalDeviceSurfaceFormats2KHR");
   down.GetPhysicalDeviceSurfacePresentModesKHR = resolve<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
       gipa, instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
 }
@@ -170,9 +172,43 @@ void build_device_dispatch(DeviceCtx& dev) {
       reinterpret_cast<PFN_vkQueuePresentKHR>(dev_fn("vkQueuePresentKHR"));
   dev.down.CreateSwapchainKHR =
       reinterpret_cast<PFN_vkCreateSwapchainKHR>(dev_fn("vkCreateSwapchainKHR"));
+  dev.down.DestroySwapchainKHR =
+      reinterpret_cast<PFN_vkDestroySwapchainKHR>(dev_fn("vkDestroySwapchainKHR"));
   dev.down.AllocateMemory =
       reinterpret_cast<PFN_vkAllocateMemory>(dev_fn("vkAllocateMemory"));
   dev.down.FreeMemory = reinterpret_cast<PFN_vkFreeMemory>(dev_fn("vkFreeMemory"));
+
+  dev.down.GetSwapchainImagesKHR =
+      reinterpret_cast<PFN_vkGetSwapchainImagesKHR>(dev_fn("vkGetSwapchainImagesKHR"));
+  dev.down.CreateCommandPool =
+      reinterpret_cast<PFN_vkCreateCommandPool>(dev_fn("vkCreateCommandPool"));
+  dev.down.DestroyCommandPool =
+      reinterpret_cast<PFN_vkDestroyCommandPool>(dev_fn("vkDestroyCommandPool"));
+  dev.down.AllocateCommandBuffers =
+      reinterpret_cast<PFN_vkAllocateCommandBuffers>(dev_fn("vkAllocateCommandBuffers"));
+  dev.down.FreeCommandBuffers =
+      reinterpret_cast<PFN_vkFreeCommandBuffers>(dev_fn("vkFreeCommandBuffers"));
+  dev.down.BeginCommandBuffer =
+      reinterpret_cast<PFN_vkBeginCommandBuffer>(dev_fn("vkBeginCommandBuffer"));
+  dev.down.EndCommandBuffer =
+      reinterpret_cast<PFN_vkEndCommandBuffer>(dev_fn("vkEndCommandBuffer"));
+  dev.down.ResetCommandBuffer =
+      reinterpret_cast<PFN_vkResetCommandBuffer>(dev_fn("vkResetCommandBuffer"));
+  dev.down.CmdCopyImageToBuffer =
+      reinterpret_cast<PFN_vkCmdCopyImageToBuffer>(dev_fn("vkCmdCopyImageToBuffer"));
+  dev.down.CreateBuffer = reinterpret_cast<PFN_vkCreateBuffer>(dev_fn("vkCreateBuffer"));
+  dev.down.DestroyBuffer = reinterpret_cast<PFN_vkDestroyBuffer>(dev_fn("vkDestroyBuffer"));
+  dev.down.GetBufferMemoryRequirements =
+      reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(dev_fn("vkGetBufferMemoryRequirements"));
+  dev.down.BindBufferMemory =
+      reinterpret_cast<PFN_vkBindBufferMemory>(dev_fn("vkBindBufferMemory"));
+  dev.down.CreateFence = reinterpret_cast<PFN_vkCreateFence>(dev_fn("vkCreateFence"));
+  dev.down.DestroyFence = reinterpret_cast<PFN_vkDestroyFence>(dev_fn("vkDestroyFence"));
+  dev.down.WaitForFences = reinterpret_cast<PFN_vkWaitForFences>(dev_fn("vkWaitForFences"));
+  dev.down.ResetFences = reinterpret_cast<PFN_vkResetFences>(dev_fn("vkResetFences"));
+  dev.down.MapMemory = reinterpret_cast<PFN_vkMapMemory>(dev_fn("vkMapMemory"));
+  dev.down.UnmapMemory = reinterpret_cast<PFN_vkUnmapMemory>(dev_fn("vkUnmapMemory"));
+  dev.down.QueueWaitIdle = reinterpret_cast<PFN_vkQueueWaitIdle>(dev_fn("vkQueueWaitIdle"));
 }
 
 bool device_hook_available(const DeviceCtx& dev, const char* name) {

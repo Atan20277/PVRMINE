@@ -320,6 +320,104 @@ void test_hooks() {
   set_quirks_for_test(Quirks{});
 }
 
+void test_m2_helpers() {
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  check(parse_format_name("VK_FORMAT_R8G8B8A8_UNORM", &format), "parse full format name");
+  check(format == VK_FORMAT_R8G8B8A8_UNORM, "parsed full format value");
+  check(parse_format_name("bgra8_srgb", &format), "parse format alias");
+  check(format == VK_FORMAT_B8G8R8A8_SRGB, "parsed alias value");
+  check(!parse_format_name("nonsense", &format), "reject unknown format");
+
+  uint8_t comp[4] = {0, 1, 2, 3};
+  check(parse_swizzle("bgra", comp), "parse bgra swizzle");
+  check(comp[0] == 2 && comp[1] == 1 && comp[2] == 0 && comp[3] == 3, "bgra component mapping");
+  check(parse_swizzle("r,g,b,1", comp), "parse comma swizzle");
+  check(comp[3] == 4, "constant one component");
+  check(!parse_swizzle("rg", comp), "reject short swizzle");
+
+  Quirks q;
+  q.enabled = true;
+  q.surface_format_set = true;
+  q.surface_format = VK_FORMAT_R8G8B8A8_UNORM;
+  q.surface_format_hide = true;
+  check(keep_surface_format(q, VK_FORMAT_R8G8B8A8_UNORM), "keep requested format");
+  check(keep_surface_format(q, VK_FORMAT_R8G8B8A8_SRGB), "keep srgb counterpart");
+  check(!keep_surface_format(q, VK_FORMAT_B8G8R8A8_UNORM), "hide competing bgra");
+  q.surface_format_hide = false;
+  check(keep_surface_format(q, VK_FORMAT_B8G8R8A8_UNORM), "keep all when hide disabled");
+
+  q.mask_extensions = {"VK_KHR_synchronization2", "VK_EXT_robustness2"};
+  check(is_extension_masked(q, "VK_KHR_synchronization2"), "mask listed extension");
+  check(!is_extension_masked(q, "VK_KHR_swapchain"), "unlisted extension survives");
+
+  Quirks disabled;
+  disabled.enabled = false;
+  disabled.surface_format_set = true;
+  disabled.surface_format = VK_FORMAT_R8G8B8A8_UNORM;
+  check(keep_surface_format(disabled, VK_FORMAT_B8G8R8A8_UNORM), "disabled keeps every format");
+}
+
+std::vector<uint32_t> make_fragment_spirv(bool with_fetch) {
+  std::vector<uint32_t> words = {0x07230203, 0x00010000, 0, 20, 0};
+  auto ins = [&](uint16_t op, std::initializer_list<uint32_t> operands) {
+    words.push_back((static_cast<uint32_t>(operands.size() + 1) << 16) | op);
+    for (uint32_t operand : operands) words.push_back(operand);
+  };
+  ins(17, {1});                                        // OpCapability Shader
+  ins(14, {0, 1});                                     // OpMemoryModel Logical GLSL450
+  ins(15, {4, 7, 0x6e69616du, 0});                     // OpEntryPoint Fragment %7 "main"
+  ins(71, {6, 30, 0});                                 // OpDecorate %6 Location 0
+  ins(19, {4});                                        // OpTypeVoid %4
+  ins(22, {1, 32});                                    // OpTypeFloat %1 32
+  ins(23, {2, 1, 4});                                  // OpTypeVector %2 %1 4
+  ins(32, {3, 3, 2});                                  // OpTypePointer %3 Output %2
+  ins(59, {3, 6, 3});                                  // OpVariable %3 %6 Output
+  ins(33, {5, 4});                                     // OpTypeFunction %5 %4
+  ins(54, {4, 7, 0, 5});                               // OpFunction %4 %7 None %5
+  ins(248, {8});                                       // OpLabel %8
+  if (with_fetch) {
+    ins(95, {2, 9, 1, 8});                             // OpImageFetch %2 %9 %1 %8
+  } else {
+    ins(45, {2, 9});                                   // OpUndef %2 %9
+  }
+  ins(62, {6, 9});                                     // OpStore %6 %9
+  ins(253, {});                                        // OpReturn
+  ins(56, {});                                         // OpFunctionEnd
+  return words;
+}
+
+void test_spirv_swizzle() {
+  const uint8_t bgra[4] = {2, 1, 0, 3};
+  std::vector<uint32_t> present = make_fragment_spirv(true);
+  SpirvSwizzleResult result =
+      spirv_swizzle_fragment_output(present.data(), present.size() * sizeof(uint32_t), bgra, true);
+  check(result.parsed, "swizzle parses present module");
+  check(result.present_like, "swizzle recognizes present signature");
+  check(result.changed, "swizzle rewrites output store");
+  check(result.code.size() > present.size(), "swizzle inserts helper instructions");
+  check(result.code[3] > present[3], "swizzle raises the id bound");
+
+  SpirvInfo info;
+  check(spirv_analyze(result.code.data(), result.code.size() * sizeof(uint32_t), info),
+        "swizzled module still parses");
+  check(info.valid, "swizzled module valid flag");
+
+  // A module without OpImageFetch is not treated as the present shader unless
+  // the caller explicitly asks for every fragment output.
+  std::vector<uint32_t> plain = make_fragment_spirv(false);
+  SpirvSwizzleResult rejected =
+      spirv_swizzle_fragment_output(plain.data(), plain.size() * sizeof(uint32_t), bgra, true);
+  check(!rejected.changed, "signature check rejects plain fragment shader");
+  SpirvSwizzleResult forced =
+      spirv_swizzle_fragment_output(plain.data(), plain.size() * sizeof(uint32_t), bgra, false);
+  check(forced.changed, "forced swizzle patches plain fragment shader");
+
+  std::vector<uint32_t> bad = {0, 0, 0, 0, 0};
+  SpirvSwizzleResult invalid =
+      spirv_swizzle_fragment_output(bad.data(), bad.size() * sizeof(uint32_t), bgra, false);
+  check(!invalid.parsed, "swizzle rejects bad magic");
+}
+
 void test_spirv() {  std::vector<uint32_t> words = make_spirv();
   SpirvInfo info;
   check(spirv_analyze(words.data(), words.size() * sizeof(uint32_t), info), "spirv_analyze valid");
@@ -353,8 +451,10 @@ int main() {
   test_json();
   test_formats();
   test_spirv();
+  test_spirv_swizzle();
   test_quirks();
   test_hooks();
+  test_m2_helpers();
   if (g_failures) {
     std::fprintf(stderr, "%d test(s) failed\n", g_failures);
     return 1;

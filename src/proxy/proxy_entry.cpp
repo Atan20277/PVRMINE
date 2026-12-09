@@ -45,6 +45,7 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit(VkQueue, uint32_t, const VkSubm
 VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_QueuePresentKHR(VkQueue, const VkPresentInfoKHR*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
+VKAPI_ATTR void VKAPI_CALL proxy_DestroySwapchainKHR(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*);
@@ -52,6 +53,8 @@ VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties2(VkPhysicalDevice, 
 VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*);
 VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceMemoryProperties2(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties2*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t*, VkExtensionProperties*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_GetPhysicalDeviceSurfaceFormatsKHR(VkPhysicalDevice, VkSurfaceKHR, uint32_t*, VkSurfaceFormatKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_GetPhysicalDeviceSurfaceFormats2KHR(VkPhysicalDevice, const VkPhysicalDeviceSurfaceInfo2KHR*, uint32_t*, VkSurfaceFormat2KHR*);
 
 namespace {
 
@@ -88,6 +91,10 @@ const Entry kInstanceEntries[] = {
      reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceMemoryProperties2)},
     {"vkEnumerateDeviceExtensionProperties",
      reinterpret_cast<PFN_vkVoidFunction>(proxy_EnumerateDeviceExtensionProperties)},
+    {"vkGetPhysicalDeviceSurfaceFormatsKHR",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceSurfaceFormatsKHR)},
+    {"vkGetPhysicalDeviceSurfaceFormats2KHR",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_GetPhysicalDeviceSurfaceFormats2KHR)},
 };
 
 const Entry kDeviceEntries[] = {
@@ -104,6 +111,7 @@ const Entry kDeviceEntries[] = {
     {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueueSubmit2)},
     {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueuePresentKHR)},
     {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateSwapchainKHR)},
+    {"vkDestroySwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroySwapchainKHR)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_FreeMemory)},
 };
@@ -277,6 +285,7 @@ PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
   DeviceCtx* ctx = find_device(device);
   if (!ctx) return;
   auto destroy = ctx->down.DestroyDevice;
+  hook_on_device_destroy(ctx);
   unregister_device(device);
   if (destroy) destroy(device, allocator);
   delete ctx;
@@ -374,6 +383,30 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_EnumerateDeviceExtensionProperties(
   return fn ? fn(physical, layer_name, count, properties) : VK_ERROR_EXTENSION_NOT_PRESENT;
 }
 
+VKAPI_ATTR VkResult VKAPI_CALL proxy_GetPhysicalDeviceSurfaceFormatsKHR(
+    VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t* count,
+    VkSurfaceFormatKHR* formats) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceSurfaceFormatsKHR) {
+    return hook_get_physical_device_surface_formats(ctx, physical, surface, count, formats);
+  }
+  auto fn =
+      real_global<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>("vkGetPhysicalDeviceSurfaceFormatsKHR");
+  return fn ? fn(physical, surface, count, formats) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL proxy_GetPhysicalDeviceSurfaceFormats2KHR(
+    VkPhysicalDevice physical, const VkPhysicalDeviceSurfaceInfo2KHR* info, uint32_t* count,
+    VkSurfaceFormat2KHR* formats) {
+  InstanceCtx* ctx = first_instance();
+  if (ctx && ctx->down.GetPhysicalDeviceSurfaceFormats2KHR) {
+    return hook_get_physical_device_surface_formats2(ctx, physical, info, count, formats);
+  }
+  auto fn = real_global<PFN_vkGetPhysicalDeviceSurfaceFormats2KHR>(
+      "vkGetPhysicalDeviceSurfaceFormats2KHR");
+  return fn ? fn(physical, info, count, formats) : VK_ERROR_EXTENSION_NOT_PRESENT;
+}
+
 // ---------------------------------------------------------------------------
 // device wrappers
 // ---------------------------------------------------------------------------
@@ -441,6 +474,11 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(
   DeviceCtx* ctx = device_for(device);
   if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
   return hook_create_swapchain(ctx, ci, allocator, swapchain);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_DestroySwapchainKHR(
+    VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_swapchain(ctx, swapchain, allocator);
 }
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,
@@ -563,6 +601,18 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateDeviceExtensionProperti
     VkPhysicalDevice physical, const char* layer_name, uint32_t* count,
     VkExtensionProperties* properties) {
   return proxy_EnumerateDeviceExtensionProperties(physical, layer_name, count, properties);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceFormatsKHR(
+    VkPhysicalDevice physical, VkSurfaceKHR surface, uint32_t* count,
+    VkSurfaceFormatKHR* formats) {
+  return proxy_GetPhysicalDeviceSurfaceFormatsKHR(physical, surface, count, formats);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceFormats2KHR(
+    VkPhysicalDevice physical, const VkPhysicalDeviceSurfaceInfo2KHR* info, uint32_t* count,
+    VkSurfaceFormat2KHR* formats) {
+  return proxy_GetPhysicalDeviceSurfaceFormats2KHR(physical, info, count, formats);
 }
 
 // ---------------------------------------------------------------------------

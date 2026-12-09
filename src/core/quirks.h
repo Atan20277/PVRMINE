@@ -28,6 +28,31 @@ struct Quirks {
   // Optional override for VkSwapchainCreateInfoKHR::presentMode.
   bool present_mode_set = false;
   VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+
+  // M2: swapchain surface format shaping. `surface_format_hide` removes the
+  // competing 8-bit BGRA/RGBA variant from vkGetPhysicalDeviceSurfaceFormats*.
+  // Reordering alone is not enough because DXVK picks the first entry of its
+  // own DXGI preference list that is still reported as supported.
+  bool surface_format_set = false;
+  VkFormat surface_format = VK_FORMAT_UNDEFINED;
+  bool surface_format_hide = true;
+
+  // M2: fragment-shader output swizzle. out.r = in.comp[0], etc. Values 0..3
+  // select R,G,B,A; a swizzle entry of 4 forces 1.0 and 5 forces 0.0.
+  bool shader_swizzle_set = false;
+  uint8_t shader_swizzle[4] = {0, 1, 2, 3};
+  uint64_t shader_swizzle_hash = 0;  // 0 = use the DXVK present-shader signature
+  bool shader_swizzle_all = false;   // patch every vec4 fragment output
+
+  // M2: device extensions that must not be reported to the application. DXVK
+  // picks modern code paths from this list, so hiding one extension is a
+  // reversible way to fall back to an older path.
+  std::vector<std::string> mask_extensions;
+
+  // M2: dump the presented swapchain image at this 1-based present index to a
+  // PPM file. 0 disables the dump and leaves swapchain usage untouched.
+  uint32_t dump_frame = 0;
+  bool dump_add_transfer = true;
 };
 
 // Parsed once from PVRMINE_* environment variables.
@@ -75,6 +100,16 @@ const VkDeviceCreateInfo* filter_synthetic_device_extensions(const VkDeviceCreat
 VkPresentModeKHR choose_present_mode(VkPresentModeKHR requested, const VkPresentModeKHR* available,
                                      uint32_t count, bool* rewritten);
 
+// M2 helpers. All are pure so host tests can cover them without a GPU.
+bool parse_format_name(const char* text, VkFormat* out);
+bool parse_swizzle(const char* text, uint8_t out[4]);
+// True when surface format `format` must be kept in the list reported to the
+// application. With the quirk disabled this is always true.
+bool keep_surface_format(const Quirks& q, VkFormat format);
+// True for the explicitly requested format or its sRGB/non-sRGB counterpart.
+bool surface_format_is_preferred(const Quirks& q, VkFormat format);
+bool is_extension_masked(const Quirks& q, const char* name);
+
 }  // namespace pvrmine
 
 #include <cstdlib>
@@ -118,6 +153,54 @@ inline Quirks load_quirks() {
       q.present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
     }
   }
+
+  if (const char* fmt = std::getenv("PVRMINE_SURFACE_FORMAT")) {
+    VkFormat parsed = VK_FORMAT_UNDEFINED;
+    if (parse_format_name(fmt, &parsed)) {
+      q.surface_format_set = true;
+      q.surface_format = parsed;
+    }
+  }
+  q.surface_format_hide = env_flag_or("PVRMINE_SURFACE_FORMAT_HIDE", true);
+
+  if (const char* swizzle = std::getenv("PVRMINE_SHADER_SWIZZLE")) {
+    uint8_t comp[4] = {0, 1, 2, 3};
+    if (parse_swizzle(swizzle, comp)) {
+      q.shader_swizzle_set = true;
+      std::memcpy(q.shader_swizzle, comp, sizeof(comp));
+    }
+  }
+  if (const char* hash = std::getenv("PVRMINE_SWIZZLE_HASH")) {
+    if (*hash) q.shader_swizzle_hash = std::strtoull(hash, nullptr, 0);
+  }
+  q.shader_swizzle_all = env_flag_or("PVRMINE_SWIZZLE_ALL", false);
+
+  if (const char* masked = std::getenv("PVRMINE_MASK_EXT")) {
+    std::string list(masked);
+    size_t start = 0;
+    while (start <= list.size()) {
+      const size_t comma = list.find(',', start);
+      std::string item = list.substr(start, comma == std::string::npos ? std::string::npos
+                                                                       : comma - start);
+      while (!item.empty() && (item.front() == ' ' || item.front() == '\t')) item.erase(0, 1);
+      while (!item.empty() &&
+             (item.back() == ' ' || item.back() == '\t' || item.back() == '\r' ||
+              item.back() == '\n')) {
+        item.pop_back();
+      }
+      if (!item.empty()) q.mask_extensions.push_back(item);
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+  }
+
+  if (const char* frame = std::getenv("PVRMINE_DUMP_FRAME")) {
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(frame, &end, 10);
+    if (end && end != frame) q.dump_frame = static_cast<uint32_t>(value);
+  }
+  q.dump_add_transfer = env_flag_or("PVRMINE_DUMP_ADD_TRANSFER", true);
+
   return q;
 }
 

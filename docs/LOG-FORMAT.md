@@ -139,6 +139,25 @@ the last `begin` without an `end` identifies the failing submit.
  "extension":"VK_EXT_memory_budget","heaps":1}
 ```
 
+### `quirk` / M2 diagnostics
+
+```json
+{"cat":"quirk","event":"config","surfaceFormatSet":true,
+ "surfaceFormat":"VK_FORMAT_R8G8B8A8_UNORM","surfaceFormatHide":true,
+ "shaderSwizzleSet":true,"shaderSwizzle":"bgra","shaderSwizzleAll":false,
+ "maskExtensions":1,"dumpFrame":300}
+{"cat":"quirk","event":"apply","quirk":"surface-format",
+ "requested":"VK_FORMAT_R8G8B8A8_UNORM","hideOthers":true,
+ "reportedBefore":2,"reportedAfter":2,"replacedUndefined":false}
+{"cat":"quirk","event":"apply","quirk":"mask-extensions",
+ "masked":["VK_KHR_synchronization2"],"reportedBefore":141,"reportedAfter":140}
+{"cat":"quirk","event":"shader-swizzle","hash":"0x06338e06016127a6",
+ "presentLike":true,"codeSizeBefore":3400,"codeSizeAfter":3472}
+{"cat":"dump","event":"frame","frame":300,"path":".../frame-300.ppm",
+ "format":"VK_FORMAT_B8G8R8A8_UNORM","width":800,"height":600,
+ "avgR":16,"avgG":80,"avgB":16,"greenHeavy":true,"written":true}
+```
+
 ## Environment controls
 
 | Variable | Default | Notes |
@@ -153,6 +172,14 @@ the last `begin` without an `end` identifies the failing submit.
 | `PVRMINE_MEMORY_BUDGET` | `1` | M1: synthesize `VK_EXT_memory_budget`. |
 | `PVRMINE_MASK_BDA` | `0` | M1: report `bufferDeviceAddress=false`. |
 | `PVRMINE_PRESENT_MODE` | unset | M1: `fifo`, `immediate` or `mailbox`. |
+| `PVRMINE_SURFACE_FORMAT` | unset | M2: preferred surface format; hides 8-bit competitors. |
+| `PVRMINE_SURFACE_FORMAT_HIDE` | `1` | M2: `0` only reorders the format list. |
+| `PVRMINE_SHADER_SWIZZLE` | unset | M2: fragment output swizzle such as `bgra`. |
+| `PVRMINE_SWIZZLE_HASH` | `0` | M2: restrict the swizzle to one shader hash. |
+| `PVRMINE_SWIZZLE_ALL` | `0` | M2: also patch non-present fragment outputs. |
+| `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide. |
+| `PVRMINE_DUMP_FRAME` | `0` | M2: dump presented frame N to `frame-N.ppm`. |
+| `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` usage for the dump. |
 
 ## Size expectations
 
