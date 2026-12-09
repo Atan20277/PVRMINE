@@ -1,0 +1,166 @@
+# PVRMINE
+
+Vulkan interception and evidence collection for **PowerVR IMG BXM-8-256** on
+Android, targeting **Winlator Ludashi + DXVK** on a non-rooted
+**Redmi Note 14 5G (MediaTek Dimensity 7025, arm64-v8a)**.
+
+PVRMINE does not change rendering. It observes what DXVK asks the driver for,
+answers the question *"is this `VkFormat`, SPIR-V capability or barrier actually
+supported on this PowerVR driver?"*, and writes machine-readable evidence.
+
+Status: **M0** (injection, baseline, logging, packaging, CI).
+
+---
+
+## What it ships
+
+| Artifact | Purpose |
+|---|---|
+| `libVkLayer_pvrmine.so` | Standard Vulkan layer (`VK_LAYER_PVRMINE_interceptor`). For debuggable apps or `debug.vulkan.layers`. |
+| `libvulkan_pvrmine.so` | Proxy `libvulkan.so`. Works for non-debuggable Winlator/Ludashi by replacing the container library or with `LD_PRELOAD`. Supports loader and ICD mode. |
+| `install-proxy.sh` / `uninstall-proxy.sh` | Safe, checksummed install/rollback inside a container library directory. |
+| `tools/analyze.py` | Converts JSONL + baseline JSON into a Markdown report. |
+
+Both entry points share one core (`src/core`), so a layer run and a proxy run
+produce the same findings.
+
+---
+
+## How it works
+
+```
+DXVK -> Wine vulkan -> [Proxy libvulkan.so] -> real loader -> [Layer] -> Vortek/ICD -> BXM
+                            \_____________________ shared core ____________________/
+                              caps | formats | SPIR-V | barriers | submit | logs
+```
+
+Hooks in M0:
+
+- `vkCreateInstance`, `vkCreateDevice`, `vkDestroyDevice`
+- `vkCreateImage` + exact `vkGetPhysicalDeviceImageFormatProperties2` query
+- `vkCreateShaderModule` + SPIR-V header/capability/entry-point parser, `.spv` dump
+- `vkCmdPipelineBarrier` and `vkCmdPipelineBarrier2` (sync2)
+- `vkQueueSubmit` / `vkQueueSubmit2` (crash correlation)
+- `vkQueuePresentKHR`, `vkCreateSwapchainKHR`
+- `vkAllocateMemory`
+
+At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
+physical device: name, driver, limits, features (1.0 through 1.3), extensions,
+memory heaps, and a PowerVR/DXVK format matrix.
+
+Everything is pass-through. `PVRMINE_DISABLE=1` makes both paths inert.
+
+---
+
+## Build
+
+### GitHub Actions (recommended)
+
+Every push to `main` builds `arm64-v8a` with NDK r27c and `spirv-tools`,
+checks 16 KB page alignment and exported entry points, runs host unit tests,
+and uploads `pvrmine-arm64-v8a` plus a `.tar.gz`. Tags `v*` also publish a
+GitHub Release.
+
+### Termux / host (tests only)
+
+```bash
+pkg install clang cmake ninja
+./build.sh host
+```
+
+The host build compiles the same core, the layer and the proxy, and runs unit
+tests for JSON, format naming and the SPIR-V parser.
+
+### Android cross build
+
+```bash
+export ANDROID_NDK_HOME=$HOME/android-ndk-r27c   # or SDK ndk/27.2.12479018
+./build.sh android
+```
+
+Outputs:
+
+```
+build-android/libVkLayer_pvrmine.so
+build-android/libvulkan_pvrmine.so
+```
+
+Both are linked with `-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384`.
+
+---
+
+## Quick start (Winlator Ludashi, no root)
+
+1. Download the release/artifact and copy `libvulkan_pvrmine.so` and
+   `scripts/install-proxy.sh` to the device.
+2. Find the container's library directory (contains the original
+   `libvulkan.so`).
+3. Run:
+
+   ```bash
+   sh scripts/install-proxy.sh /path/to/container/lib
+   ```
+
+4. Put the printed `PVRMINE_REAL_VULKAN` and `PVRMINE_LOG_DIR` values into the
+   container's environment settings.
+5. Restart the container and launch the game.
+6. Verify:
+
+   ```bash
+   adb logcat -s PVRMINE
+   ```
+
+   Expected: `PVRMINE loaded component=proxy-loader ...`.
+
+See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
+[docs/VORTEX-RECON.md](docs/VORTEX-RECON.md).
+
+---
+
+## Environment variables
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PVRMINE_DISABLE` | `0` | `1` = no hooks, no files, original behaviour only. |
+| `PVRMINE_LOG_DIR` | `$HOME/pvrmine` | Where JSONL, baseline JSON and `spv/` go. |
+| `PVRMINE_REAL_VULKAN` | auto | Path to the original loader/ICD for the proxy. |
+| `PVRMINE_LOG_IMAGES` | `1` | Log every `vkCreateImage`. |
+| `PVRMINE_LOG_SHADERS` | `1` | Parse/dump each unique SPIR-V module. |
+| `PVRMINE_LOG_BARRIERS` | `1` | Log barrier records (sampled after 200). |
+
+---
+
+## Logs
+
+```
+$PVRMINE_LOG_DIR/
+  pvrmine-<pid>.jsonl          structured events
+  pvrmine-baseline-<id>.json   full BXM baseline
+  pvrmine-loaded.txt           injection marker + mode
+  spv/<hash>.spv               unique shader modules
+```
+
+Report:
+
+```bash
+python3 tools/analyze.py $PVRMINE_LOG_DIR -o report.md
+```
+
+In the downloadable release/artifact the same script is at `scripts/analyze.py`.
+
+Schema: [docs/LOG-FORMAT.md](docs/LOG-FORMAT.md).
+Baseline interpretation: [docs/BXM-BASELINE.md](docs/BXM-BASELINE.md).
+
+---
+
+## Safety and scope
+
+- Read-only: no image, shader, pipeline or barrier is modified.
+- No packet capture, no game memory patching, no root requirement.
+- Logs can grow quickly with shader-heavy games; disable individual categories
+  with `PVRMINE_LOG_*` or remove old files.
+- M0 records; later milestones will add the quirk/rewrite layer once evidence
+  shows which capability is actually wrong on BXM-8-256.
+
+Third-party headers: Vulkan-Headers (Apache-2.0) and SPIRV-Headers (MIT),
+fetched at a pinned `vulkan-sdk-1.4.363.0` tag.

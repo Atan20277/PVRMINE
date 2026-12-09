@@ -1,0 +1,272 @@
+#include "core/format.h"
+
+#include "common/json.h"
+
+#include <sstream>
+#include <vector>
+
+namespace pvrmine {
+namespace {
+
+std::string join_json(const std::vector<std::string>& values) {
+  return json_array(values.data(), values.size());
+}
+
+}  // namespace
+
+std::string format_name(VkFormat format) {
+  switch (format) {
+    case VK_FORMAT_UNDEFINED: return "VK_FORMAT_UNDEFINED";
+    case VK_FORMAT_R4G4_UNORM_PACK8: return "VK_FORMAT_R4G4_UNORM_PACK8";
+    case VK_FORMAT_R4G4B4A4_UNORM_PACK16: return "VK_FORMAT_R4G4B4A4_UNORM_PACK16";
+    case VK_FORMAT_B4G4R4A4_UNORM_PACK16: return "VK_FORMAT_B4G4R4A4_UNORM_PACK16";
+    case VK_FORMAT_R5G6B5_UNORM_PACK16: return "VK_FORMAT_R5G6B5_UNORM_PACK16";
+    case VK_FORMAT_B5G6R5_UNORM_PACK16: return "VK_FORMAT_B5G6R5_UNORM_PACK16";
+    case VK_FORMAT_R5G5B5A1_UNORM_PACK16: return "VK_FORMAT_R5G5B5A1_UNORM_PACK16";
+    case VK_FORMAT_B5G5R5A1_UNORM_PACK16: return "VK_FORMAT_B5G5R5A1_UNORM_PACK16";
+    case VK_FORMAT_A1R5G5B5_UNORM_PACK16: return "VK_FORMAT_A1R5G5B5_UNORM_PACK16";
+    case VK_FORMAT_R8_UNORM: return "VK_FORMAT_R8_UNORM";
+    case VK_FORMAT_R8_SNORM: return "VK_FORMAT_R8_SNORM";
+    case VK_FORMAT_R8_USCALED: return "VK_FORMAT_R8_USCALED";
+    case VK_FORMAT_R8_SSCALED: return "VK_FORMAT_R8_SSCALED";
+    case VK_FORMAT_R8_UINT: return "VK_FORMAT_R8_UINT";
+    case VK_FORMAT_R8_SINT: return "VK_FORMAT_R8_SINT";
+    case VK_FORMAT_R8_SRGB: return "VK_FORMAT_R8_SRGB";
+    case VK_FORMAT_R8G8_UNORM: return "VK_FORMAT_R8G8_UNORM";
+    case VK_FORMAT_R8G8_SNORM: return "VK_FORMAT_R8G8_SNORM";
+    case VK_FORMAT_R8G8_UINT: return "VK_FORMAT_R8G8_UINT";
+    case VK_FORMAT_R8G8_SINT: return "VK_FORMAT_R8G8_SINT";
+    case VK_FORMAT_R8G8_SRGB: return "VK_FORMAT_R8G8_SRGB";
+    case VK_FORMAT_R8G8B8_UNORM: return "VK_FORMAT_R8G8B8_UNORM";
+    case VK_FORMAT_R8G8B8_SNORM: return "VK_FORMAT_R8G8B8_SNORM";
+    case VK_FORMAT_R8G8B8_UINT: return "VK_FORMAT_R8G8B8_UINT";
+    case VK_FORMAT_R8G8B8_SINT: return "VK_FORMAT_R8G8B8_SINT";
+    case VK_FORMAT_R8G8B8_SRGB: return "VK_FORMAT_R8G8B8_SRGB";
+    case VK_FORMAT_B8G8R8_UNORM: return "VK_FORMAT_B8G8R8_UNORM";
+    case VK_FORMAT_B8G8R8_SNORM: return "VK_FORMAT_B8G8R8_SNORM";
+    case VK_FORMAT_B8G8R8_UINT: return "VK_FORMAT_B8G8R8_UINT";
+    case VK_FORMAT_B8G8R8_SINT: return "VK_FORMAT_B8G8R8_SINT";
+    case VK_FORMAT_B8G8R8_SRGB: return "VK_FORMAT_B8G8R8_SRGB";
+    case VK_FORMAT_R8G8B8A8_UNORM: return "VK_FORMAT_R8G8B8A8_UNORM";
+    case VK_FORMAT_R8G8B8A8_SNORM: return "VK_FORMAT_R8G8B8A8_SNORM";
+    case VK_FORMAT_R8G8B8A8_USCALED: return "VK_FORMAT_R8G8B8A8_USCALED";
+    case VK_FORMAT_R8G8B8A8_SSCALED: return "VK_FORMAT_R8G8B8A8_SSCALED";
+    case VK_FORMAT_R8G8B8A8_UINT: return "VK_FORMAT_R8G8B8A8_UINT";
+    case VK_FORMAT_R8G8B8A8_SINT: return "VK_FORMAT_R8G8B8A8_SINT";
+    case VK_FORMAT_R8G8B8A8_SRGB: return "VK_FORMAT_R8G8B8A8_SRGB";
+    case VK_FORMAT_B8G8R8A8_UNORM: return "VK_FORMAT_B8G8R8A8_UNORM";
+    case VK_FORMAT_B8G8R8A8_SNORM: return "VK_FORMAT_B8G8R8A8_SNORM";
+    case VK_FORMAT_B8G8R8A8_USCALED: return "VK_FORMAT_B8G8R8A8_USCALED";
+    case VK_FORMAT_B8G8R8A8_SSCALED: return "VK_FORMAT_B8G8R8A8_SSCALED";
+    case VK_FORMAT_B8G8R8A8_UINT: return "VK_FORMAT_B8G8R8A8_UINT";
+    case VK_FORMAT_B8G8R8A8_SINT: return "VK_FORMAT_B8G8R8A8_SINT";
+    case VK_FORMAT_B8G8R8A8_SRGB: return "VK_FORMAT_B8G8R8A8_SRGB";
+    case VK_FORMAT_A8B8G8R8_UNORM_PACK32: return "VK_FORMAT_A8B8G8R8_UNORM_PACK32";
+    case VK_FORMAT_A8B8G8R8_SNORM_PACK32: return "VK_FORMAT_A8B8G8R8_SNORM_PACK32";
+    case VK_FORMAT_A8B8G8R8_UINT_PACK32: return "VK_FORMAT_A8B8G8R8_UINT_PACK32";
+    case VK_FORMAT_A8B8G8R8_SINT_PACK32: return "VK_FORMAT_A8B8G8R8_SINT_PACK32";
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return "VK_FORMAT_A8B8G8R8_SRGB_PACK32";
+    case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return "VK_FORMAT_A2R10G10B10_UNORM_PACK32";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "VK_FORMAT_A2B10G10R10_UNORM_PACK32";
+    case VK_FORMAT_A2B10G10R10_SNORM_PACK32: return "VK_FORMAT_A2B10G10R10_SNORM_PACK32";
+    case VK_FORMAT_A2B10G10R10_UINT_PACK32: return "VK_FORMAT_A2B10G10R10_UINT_PACK32";
+    case VK_FORMAT_A2B10G10R10_SINT_PACK32: return "VK_FORMAT_A2B10G10R10_SINT_PACK32";
+    case VK_FORMAT_R16_UNORM: return "VK_FORMAT_R16_UNORM";
+    case VK_FORMAT_R16_SNORM: return "VK_FORMAT_R16_SNORM";
+    case VK_FORMAT_R16_USCALED: return "VK_FORMAT_R16_USCALED";
+    case VK_FORMAT_R16_SSCALED: return "VK_FORMAT_R16_SSCALED";
+    case VK_FORMAT_R16_UINT: return "VK_FORMAT_R16_UINT";
+    case VK_FORMAT_R16_SINT: return "VK_FORMAT_R16_SINT";
+    case VK_FORMAT_R16_SFLOAT: return "VK_FORMAT_R16_SFLOAT";
+    case VK_FORMAT_R16G16_UNORM: return "VK_FORMAT_R16G16_UNORM";
+    case VK_FORMAT_R16G16_SNORM: return "VK_FORMAT_R16G16_SNORM";
+    case VK_FORMAT_R16G16_UINT: return "VK_FORMAT_R16G16_UINT";
+    case VK_FORMAT_R16G16_SINT: return "VK_FORMAT_R16G16_SINT";
+    case VK_FORMAT_R16G16_SFLOAT: return "VK_FORMAT_R16G16_SFLOAT";
+    case VK_FORMAT_R16G16B16_UNORM: return "VK_FORMAT_R16G16B16_UNORM";
+    case VK_FORMAT_R16G16B16_SNORM: return "VK_FORMAT_R16G16B16_SNORM";
+    case VK_FORMAT_R16G16B16_UINT: return "VK_FORMAT_R16G16B16_UINT";
+    case VK_FORMAT_R16G16B16_SINT: return "VK_FORMAT_R16G16B16_SINT";
+    case VK_FORMAT_R16G16B16_SFLOAT: return "VK_FORMAT_R16G16B16_SFLOAT";
+    case VK_FORMAT_R16G16B16A16_UNORM: return "VK_FORMAT_R16G16B16A16_UNORM";
+    case VK_FORMAT_R16G16B16A16_SNORM: return "VK_FORMAT_R16G16B16A16_SNORM";
+    case VK_FORMAT_R16G16B16A16_UINT: return "VK_FORMAT_R16G16B16A16_UINT";
+    case VK_FORMAT_R16G16B16A16_SINT: return "VK_FORMAT_R16G16B16A16_SINT";
+    case VK_FORMAT_R16G16B16A16_SFLOAT: return "VK_FORMAT_R16G16B16A16_SFLOAT";
+    case VK_FORMAT_R32_UINT: return "VK_FORMAT_R32_UINT";
+    case VK_FORMAT_R32_SINT: return "VK_FORMAT_R32_SINT";
+    case VK_FORMAT_R32_SFLOAT: return "VK_FORMAT_R32_SFLOAT";
+    case VK_FORMAT_R32G32_UINT: return "VK_FORMAT_R32G32_UINT";
+    case VK_FORMAT_R32G32_SINT: return "VK_FORMAT_R32G32_SINT";
+    case VK_FORMAT_R32G32_SFLOAT: return "VK_FORMAT_R32G32_SFLOAT";
+    case VK_FORMAT_R32G32B32_UINT: return "VK_FORMAT_R32G32B32_UINT";
+    case VK_FORMAT_R32G32B32_SINT: return "VK_FORMAT_R32G32B32_SINT";
+    case VK_FORMAT_R32G32B32_SFLOAT: return "VK_FORMAT_R32G32B32_SFLOAT";
+    case VK_FORMAT_R32G32B32A32_UINT: return "VK_FORMAT_R32G32B32A32_UINT";
+    case VK_FORMAT_R32G32B32A32_SINT: return "VK_FORMAT_R32G32B32A32_SINT";
+    case VK_FORMAT_R32G32B32A32_SFLOAT: return "VK_FORMAT_R32G32B32A32_SFLOAT";
+    case VK_FORMAT_R64_UINT: return "VK_FORMAT_R64_UINT";
+    case VK_FORMAT_R64_SINT: return "VK_FORMAT_R64_SINT";
+    case VK_FORMAT_R64_SFLOAT: return "VK_FORMAT_R64_SFLOAT";
+    case VK_FORMAT_BC1_RGB_UNORM_BLOCK: return "VK_FORMAT_BC1_RGB_UNORM_BLOCK";
+    case VK_FORMAT_BC1_RGB_SRGB_BLOCK: return "VK_FORMAT_BC1_RGB_SRGB_BLOCK";
+    case VK_FORMAT_BC1_RGBA_UNORM_BLOCK: return "VK_FORMAT_BC1_RGBA_UNORM_BLOCK";
+    case VK_FORMAT_BC1_RGBA_SRGB_BLOCK: return "VK_FORMAT_BC1_RGBA_SRGB_BLOCK";
+    case VK_FORMAT_BC2_UNORM_BLOCK: return "VK_FORMAT_BC2_UNORM_BLOCK";
+    case VK_FORMAT_BC2_SRGB_BLOCK: return "VK_FORMAT_BC2_SRGB_BLOCK";
+    case VK_FORMAT_BC3_UNORM_BLOCK: return "VK_FORMAT_BC3_UNORM_BLOCK";
+    case VK_FORMAT_BC3_SRGB_BLOCK: return "VK_FORMAT_BC3_SRGB_BLOCK";
+    case VK_FORMAT_BC4_UNORM_BLOCK: return "VK_FORMAT_BC4_UNORM_BLOCK";
+    case VK_FORMAT_BC5_UNORM_BLOCK: return "VK_FORMAT_BC5_UNORM_BLOCK";
+    case VK_FORMAT_BC6H_UFLOAT_BLOCK: return "VK_FORMAT_BC6H_UFLOAT_BLOCK";
+    case VK_FORMAT_BC7_UNORM_BLOCK: return "VK_FORMAT_BC7_UNORM_BLOCK";
+    case VK_FORMAT_BC7_SRGB_BLOCK: return "VK_FORMAT_BC7_SRGB_BLOCK";
+    case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK: return "VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK";
+    case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK: return "VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK";
+    case VK_FORMAT_ASTC_4x4_UNORM_BLOCK: return "VK_FORMAT_ASTC_4x4_UNORM_BLOCK";
+    case VK_FORMAT_ASTC_4x4_SRGB_BLOCK: return "VK_FORMAT_ASTC_4x4_SRGB_BLOCK";
+    case VK_FORMAT_D16_UNORM: return "VK_FORMAT_D16_UNORM";
+    case VK_FORMAT_X8_D24_UNORM_PACK32: return "VK_FORMAT_X8_D24_UNORM_PACK32";
+    case VK_FORMAT_D32_SFLOAT: return "VK_FORMAT_D32_SFLOAT";
+    case VK_FORMAT_S8_UINT: return "VK_FORMAT_S8_UINT";
+    case VK_FORMAT_D16_UNORM_S8_UINT: return "VK_FORMAT_D16_UNORM_S8_UINT";
+    case VK_FORMAT_D24_UNORM_S8_UINT: return "VK_FORMAT_D24_UNORM_S8_UINT";
+    case VK_FORMAT_D32_SFLOAT_S8_UINT: return "VK_FORMAT_D32_SFLOAT_S8_UINT";
+    default: break;
+  }
+  return "VK_FORMAT_" + std::to_string(static_cast<int>(format));
+}
+
+std::string image_type_name(VkImageType type) {
+  switch (type) {
+    case VK_IMAGE_TYPE_1D: return "1D";
+    case VK_IMAGE_TYPE_2D: return "2D";
+    case VK_IMAGE_TYPE_3D: return "3D";
+    default: return "UNKNOWN";
+  }
+}
+
+std::string tiling_name(VkImageTiling tiling) {
+  switch (tiling) {
+    case VK_IMAGE_TILING_OPTIMAL: return "OPTIMAL";
+    case VK_IMAGE_TILING_LINEAR: return "LINEAR";
+    case VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT: return "DRM_FORMAT_MODIFIER";
+    default: return "UNKNOWN";
+  }
+}
+
+std::string sharing_mode_name(VkSharingMode mode) {
+  switch (mode) {
+    case VK_SHARING_MODE_EXCLUSIVE: return "EXCLUSIVE";
+    case VK_SHARING_MODE_CONCURRENT: return "CONCURRENT";
+    default: return "UNKNOWN";
+  }
+}
+
+std::string sample_count_name(VkSampleCountFlagBits samples) {
+  return std::to_string(static_cast<int>(samples)) + "x";
+}
+
+std::string color_space_name(VkColorSpaceKHR space) {
+  switch (space) {
+    case VK_COLOR_SPACE_SRGB_NONLINEAR_KHR: return "SRGB_NONLINEAR";
+    case VK_COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT: return "DISPLAY_P3_NONLINEAR";
+    case VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT: return "EXTENDED_SRGB_LINEAR";
+    case VK_COLOR_SPACE_DISPLAY_P3_LINEAR_EXT: return "DISPLAY_P3_LINEAR";
+    case VK_COLOR_SPACE_DCI_P3_NONLINEAR_EXT: return "DCI_P3_NONLINEAR";
+    case VK_COLOR_SPACE_BT709_LINEAR_EXT: return "BT709_LINEAR";
+    case VK_COLOR_SPACE_BT709_NONLINEAR_EXT: return "BT709_NONLINEAR";
+    case VK_COLOR_SPACE_BT2020_LINEAR_EXT: return "BT2020_LINEAR";
+    case VK_COLOR_SPACE_HDR10_ST2084_EXT: return "HDR10_ST2084";
+    case VK_COLOR_SPACE_DOLBYVISION_EXT: return "DOLBYVISION";
+    case VK_COLOR_SPACE_HDR10_HLG_EXT: return "HDR10_HLG";
+    case VK_COLOR_SPACE_ADOBERGB_LINEAR_EXT: return "ADOBERGB_LINEAR";
+    case VK_COLOR_SPACE_ADOBERGB_NONLINEAR_EXT: return "ADOBERGB_NONLINEAR";
+    case VK_COLOR_SPACE_PASS_THROUGH_EXT: return "PASS_THROUGH";
+    case VK_COLOR_SPACE_EXTENDED_SRGB_NONLINEAR_EXT: return "EXTENDED_SRGB_NONLINEAR";
+    default: return "COLOR_SPACE_" + std::to_string(static_cast<int>(space));
+  }
+}
+
+std::string present_mode_name(VkPresentModeKHR mode) {
+  switch (mode) {
+    case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE";
+    case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
+    case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR: return "FIFO_RELAXED";
+    case VK_PRESENT_MODE_SHARED_DEMAND_REFRESH_KHR: return "SHARED_DEMAND_REFRESH";
+    case VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR: return "SHARED_CONTINUOUS_REFRESH";
+    default: return "PRESENT_MODE_" + std::to_string(static_cast<int>(mode));
+  }
+}
+
+std::string image_usage_array(VkImageUsageFlags usage) {
+  std::vector<std::string> out;
+  if (usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) out.push_back("\"TRANSFER_SRC\"");
+  if (usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) out.push_back("\"TRANSFER_DST\"");
+  if (usage & VK_IMAGE_USAGE_SAMPLED_BIT) out.push_back("\"SAMPLED\"");
+  if (usage & VK_IMAGE_USAGE_STORAGE_BIT) out.push_back("\"STORAGE\"");
+  if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) out.push_back("\"COLOR_ATTACHMENT\"");
+  if (usage & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) out.push_back("\"DEPTH_STENCIL_ATTACHMENT\"");
+  if (usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) out.push_back("\"TRANSIENT_ATTACHMENT\"");
+  if (usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) out.push_back("\"INPUT_ATTACHMENT\"");
+  if (usage & VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR) out.push_back("\"VIDEO_DECODE_DST\"");
+  if (usage & VK_IMAGE_USAGE_VIDEO_DECODE_SRC_BIT_KHR) out.push_back("\"VIDEO_DECODE_SRC\"");
+  if (usage & VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR) out.push_back("\"VIDEO_DECODE_DPB\"");
+  if (usage & VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT) out.push_back("\"FRAGMENT_DENSITY_MAP\"");
+  if (usage & VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR) out.push_back("\"FRAGMENT_SHADING_RATE_ATTACHMENT\"");
+  return join_json(out);
+}
+
+std::string image_create_flags_array(VkImageCreateFlags flags) {
+  std::vector<std::string> out;
+  if (flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) out.push_back("\"SPARSE_BINDING\"");
+  if (flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) out.push_back("\"SPARSE_RESIDENCY\"");
+  if (flags & VK_IMAGE_CREATE_SPARSE_ALIASED_BIT) out.push_back("\"SPARSE_ALIASED\"");
+  if (flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) out.push_back("\"MUTABLE_FORMAT\"");
+  if (flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) out.push_back("\"CUBE_COMPATIBLE\"");
+  if (flags & VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT) out.push_back("\"2D_ARRAY_COMPATIBLE\"");
+  if (flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) out.push_back("\"BLOCK_TEXEL_VIEW_COMPATIBLE\"");
+  if (flags & VK_IMAGE_CREATE_EXTENDED_USAGE_BIT) out.push_back("\"EXTENDED_USAGE\"");
+  if (flags & VK_IMAGE_CREATE_DISJOINT_BIT) out.push_back("\"DISJOINT\"");
+  if (flags & VK_IMAGE_CREATE_ALIAS_BIT) out.push_back("\"ALIAS\"");
+  if (flags & VK_IMAGE_CREATE_SPLIT_INSTANCE_BIND_REGIONS_BIT) out.push_back("\"SPLIT_INSTANCE_BIND_REGIONS\"");
+  if (flags & VK_IMAGE_CREATE_PROTECTED_BIT) out.push_back("\"PROTECTED\"");
+  return join_json(out);
+}
+
+std::string queue_flags_array(VkQueueFlags flags) {
+  std::vector<std::string> out;
+  if (flags & VK_QUEUE_GRAPHICS_BIT) out.push_back("\"GRAPHICS\"");
+  if (flags & VK_QUEUE_COMPUTE_BIT) out.push_back("\"COMPUTE\"");
+  if (flags & VK_QUEUE_TRANSFER_BIT) out.push_back("\"TRANSFER\"");
+  if (flags & VK_QUEUE_SPARSE_BINDING_BIT) out.push_back("\"SPARSE_BINDING\"");
+  if (flags & VK_QUEUE_PROTECTED_BIT) out.push_back("\"PROTECTED\"");
+  if (flags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) out.push_back("\"VIDEO_DECODE\"");
+  if (flags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) out.push_back("\"VIDEO_ENCODE\"");
+  if (flags & VK_QUEUE_OPTICAL_FLOW_BIT_NV) out.push_back("\"OPTICAL_FLOW\"");
+  return join_json(out);
+}
+
+std::string memory_property_array(VkMemoryPropertyFlags flags) {
+  std::vector<std::string> out;
+  if (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) out.push_back("\"DEVICE_LOCAL\"");
+  if (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) out.push_back("\"HOST_VISIBLE\"");
+  if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) out.push_back("\"HOST_COHERENT\"");
+  if (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) out.push_back("\"HOST_CACHED\"");
+  if (flags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) out.push_back("\"LAZILY_ALLOCATED\"");
+  if (flags & VK_MEMORY_PROPERTY_PROTECTED_BIT) out.push_back("\"PROTECTED\"");
+  if (flags & VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD) out.push_back("\"DEVICE_COHERENT\"");
+  if (flags & VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD) out.push_back("\"DEVICE_UNCACHED\"");
+  if (flags & VK_MEMORY_PROPERTY_RDMA_CAPABLE_BIT_NV) out.push_back("\"RDMA_CAPABLE\"");
+  return join_json(out);
+}
+
+std::string memory_heap_flags_array(VkMemoryHeapFlags flags) {
+  std::vector<std::string> out;
+  if (flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) out.push_back("\"DEVICE_LOCAL\"");
+  if (flags & VK_MEMORY_HEAP_MULTI_INSTANCE_BIT) out.push_back("\"MULTI_INSTANCE\"");
+  return join_json(out);
+}
+
+}  // namespace pvrmine

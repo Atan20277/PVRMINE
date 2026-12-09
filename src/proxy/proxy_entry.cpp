@@ -1,0 +1,472 @@
+// PVRMINE proxy libvulkan.so.
+//
+// Installed as the container's libvulkan.so (with the original renamed to
+// libvulkan_real.so) or loaded with LD_PRELOAD. It speaks both protocols:
+//   * loader mode: exports vkCreateInstance/vkGetInstanceProcAddr and forwards
+//     to the real Vulkan loader (VK_ICD_FILENAMES still selects Vortek).
+//   * ICD mode: exports vk_icdGetInstanceProcAddr and forwards to a real ICD.
+// Mode selection is automatic (see proxy_real.cpp) and every load writes a
+// banner plus a marker file so "is it actually injected?" is never a guess.
+
+#include "vulkan/vulkan.h"
+
+#include "common/log.h"
+#include "core/context.h"
+#include "core/hooks.h"
+#include "proxy/proxy_real.h"
+
+#include <cstring>
+#include <new>
+
+using namespace pvrmine;
+
+#define PVRMINE_EXPORT extern "C" __attribute__((visibility("default")))
+
+// ---------------------------------------------------------------------------
+// forward declarations
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance*);
+PVRMINE_EXPORT void VKAPI_CALL vkDestroyInstance(VkInstance, const VkAllocationCallbacks*);
+PVRMINE_EXPORT VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice*);
+PVRMINE_EXPORT void VKAPI_CALL vkDestroyDevice(VkDevice, const VkAllocationCallbacks*);
+PVRMINE_EXPORT VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(const char*, uint32_t*, VkExtensionProperties*);
+PVRMINE_EXPORT VkResult VKAPI_CALL vkEnumerateInstanceLayerProperties(uint32_t*, VkLayerProperties*);
+PVRMINE_EXPORT VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t*);
+PVRMINE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance, const char*);
+PVRMINE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice, const char*);
+
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateImage(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*, VkImage*);
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyImage(VkDevice, VkImage, const VkAllocationCallbacks*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule*);
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyShaderModule(VkDevice, VkShaderModule, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueuePresentKHR(VkQueue, const VkPresentInfoKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
+VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
+
+namespace {
+
+struct Entry {
+  const char* name;
+  PFN_vkVoidFunction fn;
+};
+
+const Entry kInstanceEntries[] = {
+    {"vkCreateInstance", reinterpret_cast<PFN_vkVoidFunction>(vkCreateInstance)},
+    {"vkDestroyInstance", reinterpret_cast<PFN_vkVoidFunction>(vkDestroyInstance)},
+    {"vkCreateDevice", reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice)},
+    {"vkDestroyDevice", reinterpret_cast<PFN_vkVoidFunction>(vkDestroyDevice)},
+    {"vkEnumerateInstanceExtensionProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceExtensionProperties)},
+    {"vkEnumerateInstanceLayerProperties",
+     reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceLayerProperties)},
+    {"vkEnumerateInstanceVersion", reinterpret_cast<PFN_vkVoidFunction>(vkEnumerateInstanceVersion)},
+    {"vkGetInstanceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr)},
+    {"vkGetDeviceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr)},
+};
+
+const Entry kDeviceEntries[] = {
+    {"vkDestroyDevice", reinterpret_cast<PFN_vkVoidFunction>(vkDestroyDevice)},
+    {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateImage)},
+    {"vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroyImage)},
+    {"vkCreateShaderModule", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateShaderModule)},
+    {"vkDestroyShaderModule", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroyShaderModule)},
+    {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdPipelineBarrier)},
+    {"vkCmdPipelineBarrier2", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdPipelineBarrier2)},
+    {"vkCmdPipelineBarrier2KHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdPipelineBarrier2)},
+    {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueueSubmit)},
+    {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueueSubmit2)},
+    {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueueSubmit2)},
+    {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_QueuePresentKHR)},
+    {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateSwapchainKHR)},
+    {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_AllocateMemory)},
+    {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_FreeMemory)},
+};
+
+PFN_vkVoidFunction find_entry(const Entry* table, size_t count, const char* name) {
+  if (!name) return nullptr;
+  for (size_t i = 0; i < count; ++i) {
+    if (std::strcmp(table[i].name, name) == 0) return table[i].fn;
+  }
+  return nullptr;
+}
+
+DeviceCtx* device_for(VkDevice device) {
+  DeviceCtx* ctx = find_device(device);
+  return ctx ? ctx : first_device();
+}
+
+PFN_vkVoidFunction real_instance_fn(VkInstance instance, const char* name) {
+  PFN_vkGetInstanceProcAddr gipa = real_gipa();
+  if (!gipa) return nullptr;
+  return gipa(instance, name);
+}
+
+}  // namespace
+
+// Load the real implementation lazily on the first Vulkan call. Deliberately
+// not an ELF constructor: constructors can run before this library's C++
+// static initializers, and the proxy must never observe half-initialized state.
+
+// ---------------------------------------------------------------------------
+// instance lifetime
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(
+    const char* layer_name, uint32_t* count, VkExtensionProperties* properties) {
+  auto fn = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+      real_symbol("vkEnumerateInstanceExtensionProperties"));
+  if (!fn) {
+    auto gipa = real_gipa();
+    if (gipa) {
+      fn = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+          gipa(nullptr, "vkEnumerateInstanceExtensionProperties"));
+    }
+  }
+  if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+  return fn(layer_name, count, properties);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceLayerProperties(
+    uint32_t* count, VkLayerProperties* properties) {
+  auto fn = reinterpret_cast<PFN_vkEnumerateInstanceLayerProperties>(
+      real_symbol("vkEnumerateInstanceLayerProperties"));
+  if (!fn) {
+    auto gipa = real_gipa();
+    if (gipa) {
+      fn = reinterpret_cast<PFN_vkEnumerateInstanceLayerProperties>(
+          gipa(nullptr, "vkEnumerateInstanceLayerProperties"));
+    }
+  }
+  if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+  return fn(count, properties);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceVersion(uint32_t* api_version) {
+  auto fn = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(real_symbol("vkEnumerateInstanceVersion"));
+  if (!fn) {
+    auto gipa = real_gipa();
+    if (gipa) {
+      fn = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(gipa(nullptr, "vkEnumerateInstanceVersion"));
+    }
+  }
+  if (fn) return fn(api_version);
+  if (api_version) *api_version = VK_API_VERSION_1_0;
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
+    const VkInstanceCreateInfo* create_info, const VkAllocationCallbacks* allocator,
+    VkInstance* instance) {
+  if (!create_info || !instance) return VK_ERROR_INITIALIZATION_FAILED;
+  ensure_real_loaded();
+
+  auto next_create = reinterpret_cast<PFN_vkCreateInstance>(real_symbol("vkCreateInstance"));
+  if (!next_create) {
+    auto gipa = real_gipa();
+    if (gipa) next_create = reinterpret_cast<PFN_vkCreateInstance>(gipa(nullptr, "vkCreateInstance"));
+  }
+  if (!next_create) {
+    log_line('E', "proxy: real vkCreateInstance is unavailable");
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  const VkResult result = next_create(create_info, allocator, instance);
+  if (result != VK_SUCCESS) return result;
+
+  auto* ctx = new (std::nothrow) InstanceCtx();
+  if (!ctx) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  ctx->instance = *instance;
+  ctx->proxy = true;
+  ctx->icd = real_is_icd();
+  ctx->down.gipa = real_gipa();
+  ctx->down.gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+      ctx->down.gipa(*instance, "vkGetDeviceProcAddr"));
+  ctx->down_create_device =
+      reinterpret_cast<PFN_vkCreateDevice>(ctx->down.gipa(*instance, "vkCreateDevice"));
+  build_instance_dispatch(*ctx);
+  register_instance(ctx);
+  on_instance_created(ctx);
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(
+    VkInstance instance, const VkAllocationCallbacks* allocator) {
+  if (!instance) return;
+  InstanceCtx* ctx = find_instance(instance);
+  if (!ctx) return;
+  auto destroy = ctx->down.DestroyInstance;
+  unregister_instance(instance);
+  if (destroy) destroy(instance, allocator);
+  delete ctx;
+}
+
+// ---------------------------------------------------------------------------
+// device lifetime
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
+    VkPhysicalDevice physical, const VkDeviceCreateInfo* create_info,
+    const VkAllocationCallbacks* allocator, VkDevice* device) {
+  if (!create_info || !device) return VK_ERROR_INITIALIZATION_FAILED;
+
+  InstanceCtx* inst = first_instance();
+  if (!inst) {
+    log_line('E', "proxy: vkCreateDevice without a registered instance");
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  auto next_create = inst->down.CreateDevice;
+  if (!next_create) {
+    next_create = reinterpret_cast<PFN_vkCreateDevice>(
+        inst->down.gipa(inst->instance, "vkCreateDevice"));
+  }
+  if (!next_create) return VK_ERROR_INITIALIZATION_FAILED;
+
+  const VkResult result = next_create(physical, create_info, allocator, device);
+  if (result != VK_SUCCESS) return result;
+
+  auto* ctx = new (std::nothrow) DeviceCtx();
+  if (!ctx) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  ctx->device = *device;
+  ctx->physical = physical;
+  ctx->instance = inst->instance;
+  ctx->inst = inst;
+  ctx->proxy = true;
+  ctx->icd = inst->icd;
+  ctx->gdpa = inst->down.gdpa;
+  build_device_dispatch(*ctx);
+  register_device(ctx);
+  on_device_created(ctx);
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
+    VkDevice device, const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = find_device(device);
+  if (!ctx) return;
+  auto destroy = ctx->down.DestroyDevice;
+  unregister_device(device);
+  if (destroy) destroy(device, allocator);
+  delete ctx;
+}
+
+// ---------------------------------------------------------------------------
+// proc address resolution
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
+    VkInstance instance, const char* name) {
+  if (!name) return nullptr;
+  if (auto fn = find_entry(kInstanceEntries, sizeof(kInstanceEntries) / sizeof(kInstanceEntries[0]), name)) {
+    return fn;
+  }
+  if (auto fn = find_entry(kDeviceEntries, sizeof(kDeviceEntries) / sizeof(kDeviceEntries[0]), name)) {
+    return fn;
+  }
+  InstanceCtx* ctx = find_instance(instance);
+  if (ctx && ctx->down.gipa) return ctx->down.gipa(instance, name);
+  return real_instance_fn(instance, name);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
+    VkDevice device, const char* name) {
+  if (!name) return nullptr;
+  if (auto fn = find_entry(kDeviceEntries, sizeof(kDeviceEntries) / sizeof(kDeviceEntries[0]), name)) {
+    return fn;
+  }
+  DeviceCtx* ctx = find_device(device);
+  if (ctx && ctx->gdpa) return ctx->gdpa(device, name);
+  return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// device wrappers
+// ---------------------------------------------------------------------------
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateImage(VkDevice device, const VkImageCreateInfo* ci,
+                                                 const VkAllocationCallbacks* allocator, VkImage* image) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_image(ctx, ci, allocator, image);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyImage(VkDevice device, VkImage image,
+                                              const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_image(ctx, image, allocator);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateShaderModule(VkDevice device,
+                                                        const VkShaderModuleCreateInfo* ci,
+                                                        const VkAllocationCallbacks* allocator,
+                                                        VkShaderModule* module) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_shader_module(ctx, ci, allocator, module);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyShaderModule(VkDevice device, VkShaderModule module,
+                                                     const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_shader_module(ctx, module, allocator);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPipelineBarrier(
+    VkCommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage,
+    VkDependencyFlags dependency_flags, uint32_t memory_count, const VkMemoryBarrier* memory,
+    uint32_t buffer_count, const VkBufferMemoryBarrier* buffers, uint32_t image_count,
+    const VkImageMemoryBarrier* images) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_pipeline_barrier(ctx, cmd, src_stage, dst_stage, dependency_flags, memory_count,
+                              memory, buffer_count, buffers, image_count, images);
+  }
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdPipelineBarrier2(VkCommandBuffer cmd,
+                                                     const VkDependencyInfo* dependency_info) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_pipeline_barrier2(ctx, cmd, dependency_info);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit(VkQueue queue, uint32_t count,
+                                                 const VkSubmitInfo* submits, VkFence fence) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_submit(ctx, queue, count, submits, fence);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueueSubmit2(VkQueue queue, uint32_t count,
+                                                  const VkSubmitInfo2* submits, VkFence fence) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_submit2(ctx, queue, count, submits, fence);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_QueuePresentKHR(VkQueue queue,
+                                                     const VkPresentInfoKHR* present_info) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_present(ctx, queue, present_info);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSwapchainKHR(
+    VkDevice device, const VkSwapchainCreateInfoKHR* ci,
+    const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_swapchain(ctx, ci, allocator, swapchain);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice device,
+                                                    const VkMemoryAllocateInfo* ci,
+                                                    const VkAllocationCallbacks* allocator,
+                                                    VkDeviceMemory* memory) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_allocate_memory(ctx, ci, allocator, memory);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice device, VkDeviceMemory memory,
+                                            const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_free_memory(ctx, memory, allocator);
+}
+
+// ---------------------------------------------------------------------------
+// direct exports
+//
+// Wine/Box64 usually goes through vkGetDeviceProcAddr, but some builds resolve
+// these names with dlsym() on libvulkan.so. Exporting them makes the proxy
+// intercept both paths.
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateImage(
+    VkDevice device, const VkImageCreateInfo* ci, const VkAllocationCallbacks* allocator,
+    VkImage* image) {
+  return proxy_CreateImage(device, ci, allocator, image);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyImage(
+    VkDevice device, VkImage image, const VkAllocationCallbacks* allocator) {
+  proxy_DestroyImage(device, image, allocator);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateShaderModule(
+    VkDevice device, const VkShaderModuleCreateInfo* ci, const VkAllocationCallbacks* allocator,
+    VkShaderModule* module) {
+  return proxy_CreateShaderModule(device, ci, allocator, module);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyShaderModule(
+    VkDevice device, VkShaderModule module, const VkAllocationCallbacks* allocator) {
+  proxy_DestroyShaderModule(device, module, allocator);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier(
+    VkCommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage,
+    VkDependencyFlags dependency_flags, uint32_t memory_count, const VkMemoryBarrier* memory,
+    uint32_t buffer_count, const VkBufferMemoryBarrier* buffers, uint32_t image_count,
+    const VkImageMemoryBarrier* images) {
+  proxy_CmdPipelineBarrier(cmd, src_stage, dst_stage, dependency_flags, memory_count, memory,
+                           buffer_count, buffers, image_count, images);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer cmd,
+                                                                const VkDependencyInfo* info) {
+  proxy_CmdPipelineBarrier2(cmd, info);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2KHR(VkCommandBuffer cmd,
+                                                                   const VkDependencyInfo* info) {
+  proxy_CmdPipelineBarrier2(cmd, info);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t count,
+                                                            const VkSubmitInfo* submits,
+                                                            VkFence fence) {
+  return proxy_QueueSubmit(queue, count, submits, fence);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count,
+                                                             const VkSubmitInfo2* submits,
+                                                             VkFence fence) {
+  return proxy_QueueSubmit2(queue, count, submits, fence);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2KHR(VkQueue queue, uint32_t count,
+                                                                const VkSubmitInfo2* submits,
+                                                                VkFence fence) {
+  return proxy_QueueSubmit2(queue, count, submits, fence);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(
+    VkQueue queue, const VkPresentInfoKHR* present_info) {
+  return proxy_QueuePresentKHR(queue, present_info);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(
+    VkDevice device, const VkSwapchainCreateInfoKHR* ci, const VkAllocationCallbacks* allocator,
+    VkSwapchainKHR* swapchain) {
+  return proxy_CreateSwapchainKHR(device, ci, allocator, swapchain);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(
+    VkDevice device, const VkMemoryAllocateInfo* ci, const VkAllocationCallbacks* allocator,
+    VkDeviceMemory* memory) {
+  return proxy_AllocateMemory(device, ci, allocator, memory);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkFreeMemory(
+    VkDevice device, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
+  proxy_FreeMemory(device, memory, allocator);
+}
+
+// ---------------------------------------------------------------------------
+// ICD protocol
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL
+vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t* version) {
+  if (!version) return VK_ERROR_INITIALIZATION_FAILED;
+  ensure_real_loaded();
+  if (*version >= 5) {
+    *version = 5;
+  } else if (*version < 2) {
+    log_line('W', "ICD loader interface version %u is older than 2", *version);
+  }
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vk_icdGetInstanceProcAddr(VkInstance instance, const char* name) {
+  if (!name) return nullptr;
+  if (auto fn = find_entry(kInstanceEntries, sizeof(kInstanceEntries) / sizeof(kInstanceEntries[0]), name)) {
+    return fn;
+  }
+  if (auto fn = find_entry(kDeviceEntries, sizeof(kDeviceEntries) / sizeof(kDeviceEntries[0]), name)) {
+    return fn;
+  }
+  auto gipa = real_gipa();
+  if (!gipa) return nullptr;
+  return gipa(instance, name);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vk_icdGetPhysicalDeviceProcAddr(VkInstance instance, const char* name) {
+  return reinterpret_cast<PFN_vkVoidFunction>(real_icd_gpdpa(instance, name));
+}

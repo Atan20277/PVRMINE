@@ -1,0 +1,146 @@
+# Log format
+
+All structured output is newline-delimited JSON in
+`$PVRMINE_LOG_DIR/pvrmine-<pid>.jsonl`. Logcat (`PVRMINE` tag) gets a short
+human summary; JSONL is the source of truth for `tools/analyze.py`.
+
+## Files
+
+| File | Content |
+|---|---|
+| `pvrmine-<pid>.jsonl` | One JSON object per line. Appended, flushed after submit records. |
+| `pvrmine-baseline-<id>.json` | Device capability matrix, written once per physical device. |
+| `pvrmine-loaded.txt` | Marker: component, version, pid, mode, real library. |
+| `spv/<hash>.spv` | One copy of each unique SPIR-V module (FNV-1a 64 hash). |
+
+## Common event fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `ts` | number | Unix milliseconds. |
+| `pid`, `tid` | number | Process/thread id. |
+| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`. |
+| `event` | string | Event name inside the category. |
+
+## Events
+
+### `meta` / `loaded`
+
+```json
+{"cat":"meta","event":"loaded","component":"proxy-loader","version":"0.1.0"}
+```
+
+### `baseline` / `captured`
+
+```json
+{"cat":"baseline","event":"captured","file":".../pvrmine-baseline-123.json"}
+```
+
+See [BXM-BASELINE.md](BXM-BASELINE.md) for the baseline document.
+
+### `image` / `create` or `unsupported-query`
+
+```json
+{
+  "cat":"image","event":"create",
+  "format":"VK_FORMAT_B8G8R8A8_SRGB",
+  "imageType":"2D","extent":[1920,1080,1],
+  "mipLevels":1,"arrayLayers":1,"samples":"1x",
+  "tiling":"OPTIMAL","usage":["COLOR_ATTACHMENT"],"flags":["MUTABLE_FORMAT"],
+  "sharingMode":"EXCLUSIVE","initialLayout":0,
+  "result":"SUCCESS",
+  "supportQuery":"SUCCESS","supported":true,
+  "sampleCounts":1,"maxExtent":[4096,4096,1],"maxResourceSize":...
+}
+```
+
+`supportQuery` is the answer from
+`vkGetPhysicalDeviceImageFormatProperties2` (or the Vulkan 1.0 fallback) for
+the exact `format/type/tiling/usage/flags` combination. `supported:false` is a
+real driver limitation, not a heuristic.
+
+### `shader` / `create`
+
+```json
+{
+  "cat":"shader","event":"create",
+  "hash":"0x...","codeSize":1234,"result":"SUCCESS","parsed":true,
+  "spirvVersion":"1.6","generator":"0x...","bound":42,
+  "capabilities":["Shader","Int64","GroupNonUniform"],
+  "extensions":["SPV_KHR_storage_buffer_storage_class"],
+  "entryPoints":[{"name":"main","model":"Fragment"}],
+  "issues":["Int64 but device feature shaderInt64 is false"],
+  "spv":".../spv/0x....spv"
+}
+```
+
+Only unique modules are emitted (deduplicated by code hash).
+
+### `barrier` / `record`
+
+Sampled: every barrier up to index 200, then every 500th.
+
+```json
+{
+  "cat":"barrier","event":"record","index":12,"api":"vkCmdPipelineBarrier2",
+  "dependencyFlags":0,"memoryBarriers":0,"bufferBarriers":0,"imageBarriers":2,
+  "images":[
+    {"srcStage":["COLOR_ATTACHMENT_OUTPUT"],"dstStage":["FRAGMENT_SHADER"],
+     "srcAccess":["COLOR_ATTACHMENT_WRITE"],"dstAccess":["SHADER_READ"],
+     "oldLayout":1000001002,"newLayout":1000001000,
+     "subresourceRange":{"aspect":1,"baseMip":0,"levelCount":1,
+                          "baseLayer":0,"layerCount":1}}
+  ]
+}
+```
+
+### `submit` / `queue`
+
+Every submit has two records, `phase:"begin"` before the driver call and
+`phase:"end"` after it, both flushed. If the process dies inside the driver,
+the last `begin` without an `end` identifies the failing submit.
+
+```json
+{"cat":"submit","event":"queue","index":1,"phase":"begin",
+ "submitCount":1,"commandBuffers":1,"waitSemaphores":1,"signalSemaphores":1}
+```
+
+### `present` / `frame`
+
+```json
+{"cat":"present","event":"frame","index":1,"swapchains":1,"result":"SUCCESS"}
+```
+
+### `swapchain` / `create`
+
+```json
+{"cat":"swapchain","event":"create","format":"VK_FORMAT_B8G8R8A8_SRGB",
+ "colorSpace":"SRGB_NONLINEAR","extent":{"width":1920,"height":1080},
+ "imageArrayLayers":1,"imageUsage":["COLOR_ATTACHMENT"],
+ "imageSharingMode":"EXCLUSIVE","preTransform":1,"compositeAlpha":1,
+ "presentMode":"FIFO","clipped":true,"result":"SUCCESS"}
+```
+
+### `memory` / `allocate`
+
+```json
+{"cat":"memory","event":"allocate","size":67108864,"memoryTypeIndex":0,
+ "result":"SUCCESS"}
+```
+
+## Environment controls
+
+| Variable | Default | Notes |
+|---|---|---|
+| `PVRMINE_DISABLE` | `0` | `1` disables hooks and writing. |
+| `PVRMINE_LOG_IMAGES` | `1` | Set `0` for long capture sessions. |
+| `PVRMINE_LOG_SHADERS` | `1` | Set `0` to skip `.spv` dumps. |
+| `PVRMINE_LOG_BARRIERS` | `1` | Set `0` for minimum overhead. |
+| `PVRMINE_LOG_DIR` | `$HOME/pvrmine` | Must be writable by the container. |
+| `PVRMINE_REAL_VULKAN` | auto | Proxy only. |
+
+## Size expectations
+
+A shader-heavy D3D11 title can create thousands of images and hundreds of
+unique shader modules. Disable image/barrier logging for long sessions; keep
+the baseline and shader records.

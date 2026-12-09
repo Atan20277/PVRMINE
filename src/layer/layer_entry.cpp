@@ -1,0 +1,384 @@
+// PVRMINE Vulkan layer entry point.
+//
+// The Android loader does not read JSON manifests. It dlopen()s
+// libVkLayer_pvrmine.so, calls vkNegotiateLoaderLayerInterfaceVersion and then
+// dispatches through the returned vkGetInstanceProcAddr/vkGetDeviceProcAddr.
+// Everything below is plain loader-layer glue; all inspection lives in
+// src/core.
+
+#include "vulkan/vulkan.h"
+#include "vulkan/vk_layer.h"
+
+#include "common/log.h"
+#include "core/baseline.h"
+#include "core/context.h"
+#include "core/hooks.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <new>
+
+using namespace pvrmine;
+
+#define PVRMINE_EXPORT extern "C" __attribute__((visibility("default")))
+
+namespace {
+
+constexpr char kLayerName[] = "VK_LAYER_PVRMINE_interceptor";
+
+PFN_vkGetInstanceProcAddr g_next_gipa = nullptr;
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// forward declarations of the entry points we export (C linkage)
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VkResult VKAPI_CALL vkCreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance*);
+PVRMINE_EXPORT void VKAPI_CALL vkDestroyInstance(VkInstance, const VkAllocationCallbacks*);
+PVRMINE_EXPORT VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice*);
+PVRMINE_EXPORT void VKAPI_CALL vkDestroyDevice(VkDevice, const VkAllocationCallbacks*);
+PVRMINE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(VkInstance, const char*);
+PVRMINE_EXPORT PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice, const char*);
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL
+vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface*);
+
+namespace {
+
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*, VkImage*);
+VKAPI_ATTR void VKAPI_CALL layer_DestroyImage(VkDevice, VkImage, const VkAllocationCallbacks*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo*, const VkAllocationCallbacks*, VkShaderModule*);
+VKAPI_ATTR void VKAPI_CALL layer_DestroyShaderModule(VkDevice, VkShaderModule, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL layer_CmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t, const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*);
+VKAPI_ATTR void VKAPI_CALL layer_CmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit(VkQueue, uint32_t, const VkSubmitInfo*, VkFence);
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit2(VkQueue, uint32_t, const VkSubmitInfo2*, VkFence);
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueuePresentKHR(VkQueue, const VkPresentInfoKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(VkDevice, const VkSwapchainCreateInfoKHR*, const VkAllocationCallbacks*, VkSwapchainKHR*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
+VKAPI_ATTR void VKAPI_CALL layer_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
+
+struct NameEntry {
+  const char* name;
+  PFN_vkVoidFunction fn;
+};
+
+const NameEntry kInstanceEntries[] = {
+    {"vkCreateInstance", reinterpret_cast<PFN_vkVoidFunction>(vkCreateInstance)},
+    {"vkDestroyInstance", reinterpret_cast<PFN_vkVoidFunction>(vkDestroyInstance)},
+    {"vkCreateDevice", reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice)},
+    {"vkGetInstanceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetInstanceProcAddr)},
+    {"vkGetDeviceProcAddr", reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceProcAddr)},
+};
+
+const NameEntry kDeviceEntries[] = {
+    {"vkDestroyDevice", reinterpret_cast<PFN_vkVoidFunction>(vkDestroyDevice)},
+    {"vkCreateImage", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateImage)},
+    {"vkDestroyImage", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyImage)},
+    {"vkCreateShaderModule", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateShaderModule)},
+    {"vkDestroyShaderModule", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyShaderModule)},
+    {"vkCmdPipelineBarrier", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdPipelineBarrier)},
+    {"vkCmdPipelineBarrier2", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdPipelineBarrier2)},
+    {"vkCmdPipelineBarrier2KHR", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdPipelineBarrier2)},
+    {"vkQueueSubmit", reinterpret_cast<PFN_vkVoidFunction>(layer_QueueSubmit)},
+    {"vkQueueSubmit2", reinterpret_cast<PFN_vkVoidFunction>(layer_QueueSubmit2)},
+    {"vkQueueSubmit2KHR", reinterpret_cast<PFN_vkVoidFunction>(layer_QueueSubmit2)},
+    {"vkQueuePresentKHR", reinterpret_cast<PFN_vkVoidFunction>(layer_QueuePresentKHR)},
+    {"vkCreateSwapchainKHR", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSwapchainKHR)},
+    {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_AllocateMemory)},
+    {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_FreeMemory)},
+};
+
+PFN_vkVoidFunction find_entry(const NameEntry* table, size_t count, const char* name) {
+  if (!name) return nullptr;
+  for (size_t i = 0; i < count; ++i) {
+    if (std::strcmp(table[i].name, name) == 0) return table[i].fn;
+  }
+  return nullptr;
+}
+
+VkLayerInstanceCreateInfo* find_instance_link(const VkInstanceCreateInfo* ci) {
+  auto* chain = reinterpret_cast<VkLayerInstanceCreateInfo*>(const_cast<void*>(ci->pNext));
+  while (chain) {
+    if (chain->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO &&
+        chain->function == VK_LAYER_LINK_INFO) {
+      return chain;
+    }
+    chain = reinterpret_cast<VkLayerInstanceCreateInfo*>(const_cast<void*>(chain->pNext));
+  }
+  return nullptr;
+}
+
+VkLayerDeviceCreateInfo* find_device_link(const VkDeviceCreateInfo* ci) {
+  auto* chain = reinterpret_cast<VkLayerDeviceCreateInfo*>(const_cast<void*>(ci->pNext));
+  while (chain) {
+    if (chain->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO &&
+        chain->function == VK_LAYER_LINK_INFO) {
+      return chain;
+    }
+    chain = reinterpret_cast<VkLayerDeviceCreateInfo*>(const_cast<void*>(chain->pNext));
+  }
+  return nullptr;
+}
+
+PFN_vkVoidFunction next_instance_fn(VkInstance instance, const char* name) {
+  InstanceCtx* ctx = find_instance(instance);
+  if (ctx && ctx->down.gipa) return ctx->down.gipa(instance, name);
+  if (g_next_gipa) return g_next_gipa(instance, name);
+  return nullptr;
+}
+
+PFN_vkVoidFunction VKAPI_CALL layer_GetPhysicalDeviceProcAddr(VkInstance instance, const char* name) {
+  InstanceCtx* ctx = find_instance(instance);
+  if (ctx && ctx->GetPhysicalDeviceProcAddr) {
+    return ctx->GetPhysicalDeviceProcAddr(instance, name);
+  }
+  return nullptr;
+}
+
+DeviceCtx* device_for(VkDevice device) { return find_device(device); }
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// loader negotiation
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL
+vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface* version) {
+  if (!version || version->sType != LAYER_NEGOTIATE_INTERFACE_STRUCT) return VK_ERROR_INITIALIZATION_FAILED;
+
+  if (version->loaderLayerInterfaceVersion > CURRENT_LOADER_LAYER_INTERFACE_VERSION) {
+    version->loaderLayerInterfaceVersion = CURRENT_LOADER_LAYER_INTERFACE_VERSION;
+  }
+  version->pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
+  version->pfnGetDeviceProcAddr = vkGetDeviceProcAddr;
+  version->pfnGetPhysicalDeviceProcAddr = layer_GetPhysicalDeviceProcAddr;
+
+  log_init("layer");
+  log_line('I', "PVRMINE layer loaded name=%s version=%s", kLayerName, PVRMINE_VERSION);
+  return VK_SUCCESS;
+}
+
+// ---------------------------------------------------------------------------
+// instance lifetime
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateInstance(
+    const VkInstanceCreateInfo* create_info, const VkAllocationCallbacks* allocator,
+    VkInstance* instance) {
+  if (!create_info || !instance) return VK_ERROR_INITIALIZATION_FAILED;
+
+  VkLayerInstanceCreateInfo* link = find_instance_link(create_info);
+  if (!link || !link->u.pLayerInfo) {
+    if (!g_next_gipa) return VK_ERROR_INITIALIZATION_FAILED;
+    auto create = reinterpret_cast<PFN_vkCreateInstance>(g_next_gipa(nullptr, "vkCreateInstance"));
+    return create ? create(create_info, allocator, instance) : VK_ERROR_INITIALIZATION_FAILED;
+  }
+
+  VkLayerInstanceLink* layer_info = link->u.pLayerInfo;
+  const PFN_vkGetInstanceProcAddr next_gipa = layer_info->pfnNextGetInstanceProcAddr;
+  const PFN_GetPhysicalDeviceProcAddr next_gpdpa = layer_info->pfnNextGetPhysicalDeviceProcAddr;
+  link->u.pLayerInfo = layer_info->pNext;
+
+  auto next_create = reinterpret_cast<PFN_vkCreateInstance>(next_gipa(nullptr, "vkCreateInstance"));
+  if (!next_create) return VK_ERROR_INITIALIZATION_FAILED;
+
+  g_next_gipa = next_gipa;
+  const VkResult result = next_create(create_info, allocator, instance);
+  if (result != VK_SUCCESS) return result;
+
+  auto* ctx = new (std::nothrow) InstanceCtx();
+  if (!ctx) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  ctx->instance = *instance;
+  ctx->proxy = false;
+  ctx->down.gipa = next_gipa;
+  ctx->down.gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(next_gipa(*instance, "vkGetDeviceProcAddr"));
+  ctx->GetPhysicalDeviceProcAddr = next_gpdpa;
+  ctx->down_create_device = reinterpret_cast<PFN_vkCreateDevice>(next_gipa(*instance, "vkCreateDevice"));
+  build_instance_dispatch(*ctx);
+  register_instance(ctx);
+  on_instance_created(ctx);
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(
+    VkInstance instance, const VkAllocationCallbacks* allocator) {
+  InstanceCtx* ctx = find_instance(instance);
+  if (ctx) {
+    auto destroy = ctx->down.DestroyInstance;
+    unregister_instance(instance);
+    if (destroy) destroy(instance, allocator);
+    delete ctx;
+    return;
+  }
+  if (g_next_gipa) {
+    auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(g_next_gipa(instance, "vkDestroyInstance"));
+    if (destroy) destroy(instance, allocator);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// device lifetime
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
+    VkPhysicalDevice physical, const VkDeviceCreateInfo* create_info,
+    const VkAllocationCallbacks* allocator, VkDevice* device) {
+  if (!create_info || !device) return VK_ERROR_INITIALIZATION_FAILED;
+
+  VkLayerDeviceCreateInfo* link = find_device_link(create_info);
+  if (!link || !link->u.pLayerInfo) return VK_ERROR_INITIALIZATION_FAILED;
+
+  VkLayerDeviceLink* layer_info = link->u.pLayerInfo;
+  const PFN_vkGetInstanceProcAddr next_gipa = layer_info->pfnNextGetInstanceProcAddr;
+  const PFN_vkGetDeviceProcAddr next_gdpa = layer_info->pfnNextGetDeviceProcAddr;
+  link->u.pLayerInfo = layer_info->pNext;
+
+  // The loader does not put the VkInstance into VkDeviceCreateInfo. M0 targets
+  // the single-instance Winlator/DXVK process, so recover it from the registry.
+  VkInstance instance = VK_NULL_HANDLE;
+  InstanceCtx* inst = first_instance();
+  if (inst) instance = inst->instance;
+  if (!inst) return VK_ERROR_INITIALIZATION_FAILED;
+
+  auto next_create = inst->down.CreateDevice;
+  if (!next_create) {
+    next_create = reinterpret_cast<PFN_vkCreateDevice>(next_gipa(instance, "vkCreateDevice"));
+  }
+  if (!next_create) return VK_ERROR_INITIALIZATION_FAILED;
+
+  const VkResult result = next_create(physical, create_info, allocator, device);
+  if (result != VK_SUCCESS) return result;
+
+  auto* ctx = new (std::nothrow) DeviceCtx();
+  if (!ctx) return VK_ERROR_OUT_OF_HOST_MEMORY;
+  ctx->device = *device;
+  ctx->physical = physical;
+  ctx->instance = instance;
+  ctx->inst = inst;
+  ctx->proxy = false;
+  ctx->gdpa = next_gdpa;
+  build_device_dispatch(*ctx);
+  register_device(ctx);
+  on_device_created(ctx);
+  return VK_SUCCESS;
+}
+
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(
+    VkDevice device, const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = find_device(device);
+  if (ctx) {
+    auto destroy = ctx->down.DestroyDevice;
+    unregister_device(device);
+    if (destroy) destroy(device, allocator);
+    delete ctx;
+    return;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// proc address resolution
+// ---------------------------------------------------------------------------
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetInstanceProcAddr(
+    VkInstance instance, const char* name) {
+  if (!name) return nullptr;
+  if (auto fn = find_entry(kInstanceEntries, sizeof(kInstanceEntries) / sizeof(kInstanceEntries[0]), name)) {
+    return fn;
+  }
+  if (auto fn = find_entry(kDeviceEntries, sizeof(kDeviceEntries) / sizeof(kDeviceEntries[0]), name)) {
+    return fn;
+  }
+  return next_instance_fn(instance, name);
+}
+
+PVRMINE_EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(
+    VkDevice device, const char* name) {
+  if (!name) return nullptr;
+  if (auto fn = find_entry(kDeviceEntries, sizeof(kDeviceEntries) / sizeof(kDeviceEntries[0]), name)) {
+    return fn;
+  }
+  DeviceCtx* ctx = device_for(device);
+  if (ctx && ctx->gdpa) return ctx->gdpa(device, name);
+  return nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// device wrappers
+// ---------------------------------------------------------------------------
+namespace {
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImage(VkDevice device, const VkImageCreateInfo* ci,
+                                                 const VkAllocationCallbacks* allocator, VkImage* image) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_image(ctx, ci, allocator, image);
+}
+VKAPI_ATTR void VKAPI_CALL layer_DestroyImage(VkDevice device, VkImage image,
+                                              const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_image(ctx, image, allocator);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateShaderModule(VkDevice device,
+                                                        const VkShaderModuleCreateInfo* ci,
+                                                        const VkAllocationCallbacks* allocator,
+                                                        VkShaderModule* module) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_shader_module(ctx, ci, allocator, module);
+}
+VKAPI_ATTR void VKAPI_CALL layer_DestroyShaderModule(VkDevice device, VkShaderModule module,
+                                                     const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_shader_module(ctx, module, allocator);
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdPipelineBarrier(
+    VkCommandBuffer cmd, VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage,
+    VkDependencyFlags dependency_flags, uint32_t memory_count, const VkMemoryBarrier* memory,
+    uint32_t buffer_count, const VkBufferMemoryBarrier* buffers, uint32_t image_count,
+    const VkImageMemoryBarrier* images) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_pipeline_barrier(ctx, cmd, src_stage, dst_stage, dependency_flags, memory_count,
+                              memory, buffer_count, buffers, image_count, images);
+  }
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdPipelineBarrier2(VkCommandBuffer cmd,
+                                                     const VkDependencyInfo* dependency_info) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_pipeline_barrier2(ctx, cmd, dependency_info);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit(VkQueue queue, uint32_t count,
+                                                 const VkSubmitInfo* submits, VkFence fence) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_submit(ctx, queue, count, submits, fence);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueueSubmit2(VkQueue queue, uint32_t count,
+                                                  const VkSubmitInfo2* submits, VkFence fence) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_submit2(ctx, queue, count, submits, fence);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_QueuePresentKHR(VkQueue queue,
+                                                     const VkPresentInfoKHR* present_info) {
+  DeviceCtx* ctx = first_device();
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_queue_present(ctx, queue, present_info);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSwapchainKHR(
+    VkDevice device, const VkSwapchainCreateInfoKHR* ci,
+    const VkAllocationCallbacks* allocator, VkSwapchainKHR* swapchain) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_swapchain(ctx, ci, allocator, swapchain);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice device,
+                                                    const VkMemoryAllocateInfo* ci,
+                                                    const VkAllocationCallbacks* allocator,
+                                                    VkDeviceMemory* memory) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_allocate_memory(ctx, ci, allocator, memory);
+}
+VKAPI_ATTR void VKAPI_CALL layer_FreeMemory(VkDevice device, VkDeviceMemory memory,
+                                            const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_free_memory(ctx, memory, allocator);
+}
+}  // namespace

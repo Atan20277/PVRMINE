@@ -1,0 +1,164 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: "27.2.12479018"
+  PVRMINE_ARTIFACT: pvrmine-arm64-v8a
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK r27c and tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          yes | sdkmanager --install "ndk;${NDK_VERSION}" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/ndk/${NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build spirv-tools
+
+      - name: Show tool versions
+        run: |
+          echo "NDK: $ANDROID_NDK_HOME"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --version
+          cmake --version
+          ninja --version
+          spirv-as --version
+          spirv-val --version
+
+      - name: Configure host tests
+        run: |
+          cmake -S . -B build-host -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPVRMINE_BUILD_TESTS=ON
+
+      - name: Build and run host tests
+        run: |
+          cmake --build build-host -j "$(nproc)"
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Validate generated baseline and report
+        run: |
+          set -euo pipefail
+          python3 -m json.tool build-host/pvrmine-proxy-test-normal/pvrmine-baseline-*.json > /dev/null
+          python3 tools/analyze.py build-host/pvrmine-proxy-test-normal -o build-host/report.md
+          test -s build-host/report.md
+          grep -q 'PVRMINE Fake BXM-8-256' build-host/report.md
+
+      - name: Validate bundled SPIR-V sample
+        run: |
+          spirv-as tests/shaders/minimal.frag.spvasm --target-env vulkan1.0 -o /tmp/minimal.frag.spv
+          spirv-val --target-env vulkan1.0 /tmp/minimal.frag.spv
+
+      - name: Configure Android arm64-v8a
+        run: |
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build Vulkan layer and proxy
+        run: cmake --build build-android -j "$(nproc)"
+
+      - name: Verify 16 KB page alignment
+        run: |
+          set -euo pipefail
+          READELF="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for f in build-android/libVkLayer_pvrmine.so build-android/libvulkan_pvrmine.so; do
+            echo "== $f =="
+            "$READELF" -lW "$f" | awk '$1 == "LOAD" {print "LOAD align " $NF}'
+            if ! "$READELF" -lW "$f" | awk '$1 == "LOAD" {print $NF}' | grep -qx '0x4000'; then
+              echo "error: $f is not 16 KB aligned" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify exported entry points
+        run: |
+          set -euo pipefail
+          NM="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          "$NM" -D --defined-only build-android/libVkLayer_pvrmine.so | grep -q 'vkNegotiateLoaderLayerInterfaceVersion'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCreateInstance'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vk_icdGetInstanceProcAddr'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCmdPipelineBarrier2KHR'
+
+      - name: Stage artifact
+        run: |
+          set -euo pipefail
+          STAGE="dist/pvrmine-arm64-v8a"
+          mkdir -p "$STAGE/scripts" "$STAGE/docs"
+          cp build-android/libVkLayer_pvrmine.so "$STAGE/"
+          cp build-android/libvulkan_pvrmine.so "$STAGE/"
+          cp packaging/scripts/install-proxy.sh "$STAGE/scripts/"
+          cp packaging/scripts/uninstall-proxy.sh "$STAGE/scripts/"
+          cp tools/analyze.py "$STAGE/scripts/"
+          cp README.md "$STAGE/"
+          cp docs/*.md "$STAGE/docs/"
+          cp tests/shaders/minimal.frag.spvasm "$STAGE/docs/"
+          printf 'version=%s\ncommit=%s\nbuilt=%s\nabi=arm64-v8a\n' \
+            "0.1.0-m0" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
+          (cd "$STAGE" && sha256sum ./*.so scripts/* > SHA256SUMS.txt)
+          chmod +x "$STAGE/scripts/install-proxy.sh" "$STAGE/scripts/uninstall-proxy.sh"
+          tar -C dist -czf "$PVRMINE_ARTIFACT.tar.gz" pvrmine-arm64-v8a
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PVRMINE_ARTIFACT }}
+          path: |
+            dist/pvrmine-arm64-v8a
+            dist/pvrmine-arm64-v8a.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pvrmine-arm64-v8a
+          path: release
+
+      - name: Package release
+        run: |
+          set -euo pipefail
+          cd release
+          ZIP="pvrmine-arm64-v8a.zip"
+          zip -r "$ZIP" pvrmine-arm64-v8a
+          sha256sum "$ZIP" pvrmine-arm64-v8a.tar.gz > SHA256SUMS-RELEASE.txt
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: PVRMINE ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            M0: dual-path Vulkan layer + proxy for PowerVR BXM-8-256.
+
+            Artifacts are arm64-v8a, built with NDK r27c, 16 KB page aligned.
+            See `docs/INSTALL-PROXY.md` for Winlator/Ludashi installation.
+          files: |
+            release/pvrmine-arm64-v8a.zip
+            release/pvrmine-arm64-v8a.tar.gz
+            release/SHA256SUMS-RELEASE.txt

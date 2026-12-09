@@ -1,0 +1,191 @@
+#include "core/context.h"
+
+#include <cstring>
+#include <mutex>
+#include <unordered_map>
+
+namespace pvrmine {
+namespace {
+
+std::mutex g_mutex;
+std::unordered_map<VkInstance, InstanceCtx*> g_instances;
+std::unordered_map<VkDevice, DeviceCtx*> g_devices;
+
+template <typename T>
+T resolve(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, const char* name) {
+  if (!gipa) return nullptr;
+  return reinterpret_cast<T>(gipa(instance, name));
+}
+
+template <typename T>
+T resolve_device(PFN_vkGetDeviceProcAddr gdpa, VkDevice device, const char* name) {
+  if (!gdpa) return nullptr;
+  return reinterpret_cast<T>(gdpa(device, name));
+}
+
+}  // namespace
+
+void register_instance(InstanceCtx* ctx) {
+  if (!ctx || ctx->instance == VK_NULL_HANDLE) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_instances[ctx->instance] = ctx;
+}
+
+void unregister_instance(VkInstance instance) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_instances.erase(instance);
+}
+
+InstanceCtx* find_instance(VkInstance instance) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto it = g_instances.find(instance);
+  return it == g_instances.end() ? nullptr : it->second;
+}
+
+void register_device(DeviceCtx* ctx) {
+  if (!ctx || ctx->device == VK_NULL_HANDLE) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_devices[ctx->device] = ctx;
+}
+
+void unregister_device(VkDevice device) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_devices.erase(device);
+}
+
+DeviceCtx* find_device(VkDevice device) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto it = g_devices.find(device);
+  return it == g_devices.end() ? nullptr : it->second;
+}
+
+InstanceCtx* first_instance() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_instances.empty()) return nullptr;
+  return g_instances.begin()->second;
+}
+
+DeviceCtx* first_device() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_devices.empty()) return nullptr;
+  return g_devices.begin()->second;
+}
+
+void build_instance_dispatch(InstanceCtx& inst) {
+  InstanceDispatch& down = inst.down;
+  const PFN_vkGetInstanceProcAddr gipa = down.gipa;
+  const VkInstance instance = inst.instance;
+  if (!gipa) return;
+
+  down.DestroyInstance = resolve<PFN_vkDestroyInstance>(gipa, instance, "vkDestroyInstance");
+  down.CreateDevice = resolve<PFN_vkCreateDevice>(gipa, instance, "vkCreateDevice");
+  down.EnumeratePhysicalDevices =
+      resolve<PFN_vkEnumeratePhysicalDevices>(gipa, instance, "vkEnumeratePhysicalDevices");
+  down.GetPhysicalDeviceProperties =
+      resolve<PFN_vkGetPhysicalDeviceProperties>(gipa, instance, "vkGetPhysicalDeviceProperties");
+  down.GetPhysicalDeviceFeatures =
+      resolve<PFN_vkGetPhysicalDeviceFeatures>(gipa, instance, "vkGetPhysicalDeviceFeatures");
+  down.GetPhysicalDeviceMemoryProperties =
+      resolve<PFN_vkGetPhysicalDeviceMemoryProperties>(gipa, instance, "vkGetPhysicalDeviceMemoryProperties");
+  down.GetPhysicalDeviceQueueFamilyProperties =
+      resolve<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(gipa, instance,
+                                                            "vkGetPhysicalDeviceQueueFamilyProperties");
+  down.GetPhysicalDeviceFormatProperties =
+      resolve<PFN_vkGetPhysicalDeviceFormatProperties>(gipa, instance, "vkGetPhysicalDeviceFormatProperties");
+  down.GetPhysicalDeviceImageFormatProperties = resolve<PFN_vkGetPhysicalDeviceImageFormatProperties>(
+      gipa, instance, "vkGetPhysicalDeviceImageFormatProperties");
+  down.EnumerateDeviceExtensionProperties = resolve<PFN_vkEnumerateDeviceExtensionProperties>(
+      gipa, instance, "vkEnumerateDeviceExtensionProperties");
+
+  down.GetPhysicalDeviceProperties2 =
+      resolve<PFN_vkGetPhysicalDeviceProperties2>(gipa, instance, "vkGetPhysicalDeviceProperties2");
+  if (!down.GetPhysicalDeviceProperties2) {
+    down.GetPhysicalDeviceProperties2 =
+        resolve<PFN_vkGetPhysicalDeviceProperties2>(gipa, instance, "vkGetPhysicalDeviceProperties2KHR");
+  }
+  down.GetPhysicalDeviceFeatures2 =
+      resolve<PFN_vkGetPhysicalDeviceFeatures2>(gipa, instance, "vkGetPhysicalDeviceFeatures2");
+  if (!down.GetPhysicalDeviceFeatures2) {
+    down.GetPhysicalDeviceFeatures2 =
+        resolve<PFN_vkGetPhysicalDeviceFeatures2>(gipa, instance, "vkGetPhysicalDeviceFeatures2KHR");
+  }
+  down.GetPhysicalDeviceImageFormatProperties2 = resolve<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+      gipa, instance, "vkGetPhysicalDeviceImageFormatProperties2");
+  if (!down.GetPhysicalDeviceImageFormatProperties2) {
+    down.GetPhysicalDeviceImageFormatProperties2 = resolve<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+        gipa, instance, "vkGetPhysicalDeviceImageFormatProperties2KHR");
+  }
+
+  down.GetPhysicalDeviceSurfaceCapabilitiesKHR = resolve<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
+      gipa, instance, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+  down.GetPhysicalDeviceSurfaceFormatsKHR = resolve<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
+      gipa, instance, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+  down.GetPhysicalDeviceSurfacePresentModesKHR = resolve<PFN_vkGetPhysicalDeviceSurfacePresentModesKHR>(
+      gipa, instance, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+}
+
+void build_device_dispatch(DeviceCtx& dev) {
+  InstanceCtx* inst = dev.inst;
+  if (!inst) return;
+
+  auto dev_fn = [&](const char* name) -> PFN_vkVoidFunction {
+    if (dev.gdpa) {
+      if (auto fn = dev.gdpa(dev.device, name)) return fn;
+    }
+    if (inst->down.gdpa) {
+      if (auto fn = inst->down.gdpa(dev.device, name)) return fn;
+    }
+    if (inst->down.gipa) return inst->down.gipa(dev.instance, name);
+    return nullptr;
+  };
+
+  dev.down.DestroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(dev_fn("vkDestroyDevice"));
+  dev.down.CreateImage = reinterpret_cast<PFN_vkCreateImage>(dev_fn("vkCreateImage"));
+  dev.down.DestroyImage = reinterpret_cast<PFN_vkDestroyImage>(dev_fn("vkDestroyImage"));
+  dev.down.CreateShaderModule =
+      reinterpret_cast<PFN_vkCreateShaderModule>(dev_fn("vkCreateShaderModule"));
+  dev.down.DestroyShaderModule =
+      reinterpret_cast<PFN_vkDestroyShaderModule>(dev_fn("vkDestroyShaderModule"));
+  dev.down.CmdPipelineBarrier =
+      reinterpret_cast<PFN_vkCmdPipelineBarrier>(dev_fn("vkCmdPipelineBarrier"));
+  dev.down.CmdPipelineBarrier2 =
+      reinterpret_cast<PFN_vkCmdPipelineBarrier2>(dev_fn("vkCmdPipelineBarrier2"));
+  if (!dev.down.CmdPipelineBarrier2) {
+    dev.down.CmdPipelineBarrier2 = reinterpret_cast<PFN_vkCmdPipelineBarrier2>(
+        dev_fn("vkCmdPipelineBarrier2KHR"));
+  }
+  dev.down.QueueSubmit = reinterpret_cast<PFN_vkQueueSubmit>(dev_fn("vkQueueSubmit"));
+  dev.down.QueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(dev_fn("vkQueueSubmit2"));
+  if (!dev.down.QueueSubmit2) {
+    dev.down.QueueSubmit2 =
+        reinterpret_cast<PFN_vkQueueSubmit2>(dev_fn("vkQueueSubmit2KHR"));
+  }
+  dev.down.QueuePresentKHR =
+      reinterpret_cast<PFN_vkQueuePresentKHR>(dev_fn("vkQueuePresentKHR"));
+  dev.down.CreateSwapchainKHR =
+      reinterpret_cast<PFN_vkCreateSwapchainKHR>(dev_fn("vkCreateSwapchainKHR"));
+  dev.down.AllocateMemory =
+      reinterpret_cast<PFN_vkAllocateMemory>(dev_fn("vkAllocateMemory"));
+  dev.down.FreeMemory = reinterpret_cast<PFN_vkFreeMemory>(dev_fn("vkFreeMemory"));
+}
+
+bool device_hook_available(const DeviceCtx& dev, const char* name) {
+  if (!name) return false;
+  if (!std::strcmp(name, "vkDestroyDevice")) return dev.down.DestroyDevice != nullptr;
+  if (!std::strcmp(name, "vkCreateImage")) return dev.down.CreateImage != nullptr;
+  if (!std::strcmp(name, "vkDestroyImage")) return dev.down.DestroyImage != nullptr;
+  if (!std::strcmp(name, "vkCreateShaderModule")) return dev.down.CreateShaderModule != nullptr;
+  if (!std::strcmp(name, "vkDestroyShaderModule")) return dev.down.DestroyShaderModule != nullptr;
+  if (!std::strcmp(name, "vkCmdPipelineBarrier")) return dev.down.CmdPipelineBarrier != nullptr;
+  if (!std::strcmp(name, "vkCmdPipelineBarrier2")) return dev.down.CmdPipelineBarrier2 != nullptr;
+  if (!std::strcmp(name, "vkCmdPipelineBarrier2KHR")) return dev.down.CmdPipelineBarrier2 != nullptr;
+  if (!std::strcmp(name, "vkQueueSubmit")) return dev.down.QueueSubmit != nullptr;
+  if (!std::strcmp(name, "vkQueueSubmit2")) return dev.down.QueueSubmit2 != nullptr;
+  if (!std::strcmp(name, "vkQueueSubmit2KHR")) return dev.down.QueueSubmit2 != nullptr;
+  if (!std::strcmp(name, "vkQueuePresentKHR")) return dev.down.QueuePresentKHR != nullptr;
+  if (!std::strcmp(name, "vkCreateSwapchainKHR")) return dev.down.CreateSwapchainKHR != nullptr;
+  if (!std::strcmp(name, "vkAllocateMemory")) return dev.down.AllocateMemory != nullptr;
+  return false;
+}
+
+}  // namespace pvrmine
