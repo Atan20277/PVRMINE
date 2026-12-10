@@ -39,6 +39,40 @@ std::unordered_map<VkShaderModule, uint64_t> g_modules;
 // background, so record the format at creation time.
 std::mutex g_image_mutex;
 std::unordered_map<VkImage, VkFormat> g_image_formats;
+// M3.3: view -> format so descriptor updates can name the texture format.
+std::mutex g_view_mutex;
+std::unordered_map<VkImageView, VkFormat> g_view_formats;
+
+// M3.3: buffer/memory registry. Only used to read indirect arguments and to
+// report descriptor resources; every path tolerates a missing record.
+struct BufferBinding {
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkDeviceSize offset = 0;
+  VkDeviceSize size = 0;
+  uint32_t memory_type = UINT32_MAX;
+  bool host_visible = false;
+  bool host_coherent = false;
+};
+std::mutex g_buffer_mutex;
+std::unordered_map<VkBuffer, BufferBinding> g_buffers;
+std::unordered_map<VkDeviceMemory, uint32_t> g_memory_types;
+
+// M3.3: memories the application has mapped. DXVK keeps staging buffers
+// persistently mapped; calling vkMapMemory on already-mapped memory is invalid
+// and calling vkUnmapMemory would invalidate DXVK's own pointer. Reading through
+// the recorded mapping avoids both hazards.
+struct MappedRange {
+  void* ptr = nullptr;
+  VkDeviceSize offset = 0;
+  VkDeviceSize size = 0;
+};
+std::unordered_map<VkDeviceMemory, MappedRange> g_mapped_ranges;
+
+VkFormat view_format_of(VkImageView view) {
+  std::lock_guard<std::mutex> lock(g_view_mutex);
+  const auto it = g_view_formats.find(view);
+  return it == g_view_formats.end() ? VK_FORMAT_UNDEFINED : it->second;
+}
 
 uint64_t module_hash_of(VkShaderModule module) {
   if (!module) return 0;
@@ -68,9 +102,20 @@ struct PipelineRec {
   uint32_t last_indirect_count = 0;
   uint32_t last_vertex_bindings = 0;
   uint64_t last_vertex_first_offset = 0;
+  uint64_t last_vertex_buffer0 = 0;
   bool last_index_bound = false;
   uint64_t last_index_offset = 0;
   uint32_t last_index_type = 0;
+  // M3.3: indirect arguments read back from a host-visible buffer.
+  bool indirect_args_known = false;
+  uint32_t indirect_index_count = 0;
+  uint32_t indirect_instance_count = 0;
+  uint32_t indirect_first_index = 0;
+  int32_t indirect_vertex_offset = 0;
+  uint32_t indirect_first_instance = 0;
+  uint32_t indirect_count_value = 0;
+  uint32_t indirect_count_value_known = 0;
+  uint32_t indirect_probes = 0;
   uint64_t last_sets[4] = {0, 0, 0, 0};
   uint32_t last_set_count = 0;
   uint32_t last_push_size = 0;
@@ -87,6 +132,8 @@ struct CmdState {
   uint32_t push_size = 0;
   uint32_t vertex_bindings = 0;
   uint64_t vertex_first_offset = 0;
+  VkBuffer vertex_buffers[8] = {};
+  VkDeviceSize vertex_offsets[8] = {};
   bool index_bound = false;
   uint64_t index_offset = 0;
   uint32_t index_type = 0;
@@ -129,9 +176,15 @@ void flush_draw_stats() {
     uint32_t last_indirect_count = 0;
     uint32_t last_vertex_bindings = 0;
     uint64_t last_vertex_first_offset = 0;
+    uint64_t last_vertex_buffer0 = 0;
     bool last_index_bound = false;
     uint64_t last_index_offset = 0;
     uint32_t last_index_type = 0;
+    bool indirect_args_known = false;
+    uint32_t indirect_index_count = 0, indirect_instance_count = 0;
+    uint32_t indirect_first_index = 0, indirect_first_instance = 0;
+    int32_t indirect_vertex_offset = 0;
+    uint32_t indirect_count_value = 0, indirect_count_value_known = 0;
     uint64_t last_sets[4] = {0, 0, 0, 0};
     uint32_t last_set_count = 0, last_push_size = 0;
   };
@@ -164,9 +217,18 @@ void flush_draw_stats() {
       row.last_indirect_count = rec.last_indirect_count;
       row.last_vertex_bindings = rec.last_vertex_bindings;
       row.last_vertex_first_offset = rec.last_vertex_first_offset;
+      row.last_vertex_buffer0 = rec.last_vertex_buffer0;
       row.last_index_bound = rec.last_index_bound;
       row.last_index_offset = rec.last_index_offset;
       row.last_index_type = rec.last_index_type;
+      row.indirect_args_known = rec.indirect_args_known;
+      row.indirect_index_count = rec.indirect_index_count;
+      row.indirect_instance_count = rec.indirect_instance_count;
+      row.indirect_first_index = rec.indirect_first_index;
+      row.indirect_first_instance = rec.indirect_first_instance;
+      row.indirect_vertex_offset = rec.indirect_vertex_offset;
+      row.indirect_count_value = rec.indirect_count_value;
+      row.indirect_count_value_known = rec.indirect_count_value_known;
       row.last_push_size = rec.last_push_size;
       row.last_set_count = rec.last_set_count;
       for (int i = 0; i < 4; ++i) row.last_sets[i] = rec.last_sets[i];
@@ -216,9 +278,20 @@ void flush_draw_stats() {
     fields += ",\"lastIndirectCount\":" + json_u32(row.last_indirect_count);
     fields += ",\"lastVertexBindings\":" + json_u32(row.last_vertex_bindings);
     fields += ",\"lastVertexFirstOffset\":" + json_u64(row.last_vertex_first_offset);
+    fields += ",\"lastVertexBuffer0\":" + json_string(hex64(row.last_vertex_buffer0));
     fields += ",\"lastIndexBound\":" + json_bool(row.last_index_bound);
     fields += ",\"lastIndexOffset\":" + json_u64(row.last_index_offset);
     fields += ",\"lastIndexType\":" + json_u32(row.last_index_type);
+    fields += ",\"indirectArgsKnown\":" + json_bool(row.indirect_args_known);
+    fields += ",\"lastIndirectIndexCount\":" + json_u32(row.indirect_index_count);
+    fields += ",\"lastIndirectInstanceCount\":" + json_u32(row.indirect_instance_count);
+    fields += ",\"lastIndirectFirstIndex\":" + json_u32(row.indirect_first_index);
+    fields += ",\"lastIndirectVertexOffset\":" +
+              json_i64(static_cast<int64_t>(row.indirect_vertex_offset));
+    fields += ",\"lastIndirectFirstInstance\":" + json_u32(row.indirect_first_instance);
+    fields += ",\"lastIndirectCountValue\":" + json_u32(row.indirect_count_value);
+    fields += ",\"lastIndirectCountValueKnown\":" +
+              json_bool(row.indirect_count_value_known != 0);
     fields += ",\"lastPushSize\":" + json_u32(row.last_push_size);
     fields += ",\"lastSets\":[" + sets + "]";
     log_event("draw", "summary", fields);
@@ -637,6 +710,10 @@ void on_device_created(DeviceCtx* dev) {
     fields += ",\"forceCullNone\":" + json_bool(q.force_cull_none);
     fields += ",\"forceWireframe\":" + json_bool(q.force_wireframe);
     fields += ",\"forceOpaque\":" + json_bool(q.force_opaque);
+    fields += ",\"forceNoStencil\":" + json_bool(q.force_no_stencil);
+    fields += ",\"forceDepthAlways\":" + json_bool(q.force_depth_always);
+    fields += ",\"logDescriptors\":" + json_bool(q.log_descriptors);
+    fields += ",\"logIndirectArgs\":" + json_bool(q.log_indirect_args);
     fields += ",\"forceFrontFace\":" + json_u32(static_cast<uint32_t>(q.force_front_face));
     log_event("quirk", "config", fields);
     log_line('I', "QUIRK config clamp=%d budget=%d maskBda=%d presentMode=%d/%u "
@@ -1133,7 +1210,33 @@ std::string stages_json(const uint64_t hashes[6]) {
   return out;
 }
 
-std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
+std::string stencil_op_fields(const VkStencilOpState& s, const char* prefix) {
+  std::string fields;
+  fields += ",\"";
+  fields += prefix;
+  fields += "FailOp\":" + json_u32(static_cast<uint32_t>(s.failOp));
+  fields += ",\"";
+  fields += prefix;
+  fields += "PassOp\":" + json_u32(static_cast<uint32_t>(s.passOp));
+  fields += ",\"";
+  fields += prefix;
+  fields += "DepthFailOp\":" + json_u32(static_cast<uint32_t>(s.depthFailOp));
+  fields += ",\"";
+  fields += prefix;
+  fields += "CompareOp\":" + json_u32(static_cast<uint32_t>(s.compareOp));
+  fields += ",\"";
+  fields += prefix;
+  fields += "CompareMask\":" + json_u32(s.compareMask);
+  fields += ",\"";
+  fields += prefix;
+  fields += "WriteMask\":" + json_u32(s.writeMask);
+  fields += ",\"";
+  fields += prefix;
+  fields += "Reference\":" + json_u32(s.reference);
+  return fields;
+}
+
+std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci, bool patched) {
   if (!ci) return "";
   std::string fields;
   const VkPipelineInputAssemblyStateCreateInfo* ia = ci->pInputAssemblyState;
@@ -1141,6 +1244,24 @@ std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
   const VkPipelineMultisampleStateCreateInfo* ms = ci->pMultisampleState;
   const VkPipelineDepthStencilStateCreateInfo* ds = ci->pDepthStencilState;
   const VkPipelineColorBlendStateCreateInfo* cb = ci->pColorBlendState;
+
+  fields += ",\"patched\":" + json_bool(patched);
+  fields += ",\"renderPass\":" + json_string(hex64(static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(ci->renderPass))));
+  if (const auto* rendering = chain_find<VkPipelineRenderingCreateInfo>(
+          const_cast<void*>(ci->pNext), VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO)) {
+    fields += ",\"dynamicRendering\":true";
+    std::string colors;
+    for (uint32_t i = 0; i < rendering->colorAttachmentCount; ++i) {
+      if (i) colors += ",";
+      colors += json_string(format_name(rendering->pColorAttachmentFormats[i]));
+    }
+    fields += ",\"renderingColorFormats\":[" + colors + "]";
+    fields += ",\"renderingDepthFormat\":" +
+              json_string(format_name(rendering->depthAttachmentFormat));
+    fields += ",\"renderingStencilFormat\":" +
+              json_string(format_name(rendering->stencilAttachmentFormat));
+  }
 
   fields += ",\"topology\":" +
             json_u32(static_cast<uint32_t>(ia ? ia->topology : VK_PRIMITIVE_TOPOLOGY_MAX_ENUM));
@@ -1154,6 +1275,7 @@ std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
   }
   if (ms) {
     fields += ",\"samples\":" + json_u32(static_cast<uint32_t>(ms->rasterizationSamples));
+    fields += ",\"sampleShading\":" + json_bool(ms->sampleShadingEnable != 0);
     fields += ",\"alphaToCoverage\":" + json_bool(ms->alphaToCoverageEnable != 0);
     fields += ",\"alphaToOne\":" + json_bool(ms->alphaToOneEnable != 0);
   }
@@ -1163,6 +1285,10 @@ std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
     fields += ",\"depthCompareOp\":" + json_u32(static_cast<uint32_t>(ds->depthCompareOp));
     fields += ",\"stencilTest\":" + json_bool(ds->stencilTestEnable != 0);
     fields += ",\"depthBoundsTest\":" + json_bool(ds->depthBoundsTestEnable != 0);
+    fields += ",\"minDepthBounds\":" + json_double(ds->minDepthBounds);
+    fields += ",\"maxDepthBounds\":" + json_double(ds->maxDepthBounds);
+    fields += stencil_op_fields(ds->front, "stencilFront");
+    fields += stencil_op_fields(ds->back, "stencilBack");
   }
   if (cb) {
     std::string blend;
@@ -1183,8 +1309,10 @@ std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
       const VkPipelineColorBlendAttachmentState& a = cb->pAttachments[0];
       fields += ",\"srcColorBlend\":" + json_u32(static_cast<uint32_t>(a.srcColorBlendFactor));
       fields += ",\"dstColorBlend\":" + json_u32(static_cast<uint32_t>(a.dstColorBlendFactor));
+      fields += ",\"colorBlendOp\":" + json_u32(static_cast<uint32_t>(a.colorBlendOp));
       fields += ",\"srcAlphaBlend\":" + json_u32(static_cast<uint32_t>(a.srcAlphaBlendFactor));
       fields += ",\"dstAlphaBlend\":" + json_u32(static_cast<uint32_t>(a.dstAlphaBlendFactor));
+      fields += ",\"alphaBlendOp\":" + json_u32(static_cast<uint32_t>(a.alphaBlendOp));
     }
   }
   const VkPipelineVertexInputStateCreateInfo* vi = ci->pVertexInputState;
@@ -1200,6 +1328,25 @@ std::string pipeline_state_fields(const VkGraphicsPipelineCreateInfo* ci) {
       bindings += ",\"rate\":" + json_u32(static_cast<uint32_t>(b.inputRate)) + "}";
     }
     fields += ",\"vertexBindingInfo\":[" + bindings + "]";
+    std::string attributes;
+    for (uint32_t i = 0; i < vi->vertexAttributeDescriptionCount && i < 16; ++i) {
+      if (i) attributes += ",";
+      const VkVertexInputAttributeDescription& a = vi->pVertexAttributeDescriptions[i];
+      attributes += "{\"location\":" + json_u32(a.location);
+      attributes += ",\"binding\":" + json_u32(a.binding);
+      attributes += ",\"format\":" + json_string(format_name(a.format));
+      attributes += ",\"offset\":" + json_u32(a.offset) + "}";
+    }
+    fields += ",\"vertexAttributeInfo\":[" + attributes + "]";
+  }
+  const VkPipelineDynamicStateCreateInfo* dyn = ci->pDynamicState;
+  if (dyn) {
+    std::string states;
+    for (uint32_t i = 0; i < dyn->dynamicStateCount && i < 32; ++i) {
+      if (i) states += ",";
+      states += json_u32(static_cast<uint32_t>(dyn->pDynamicStates[i]));
+    }
+    fields += ",\"dynamicStates\":[" + states + "]";
   }
   fields += ",\"subpass\":" + json_u32(ci->subpass);
   return fields;
@@ -1238,6 +1385,157 @@ void record_pipeline(VkPipeline pipeline, VkPipelineBindPoint bind_point,
   for (int i = 0; i < 6; ++i) it->second.stage_hash[i] = hashes[i];
 }
 
+bool buffer_binding_of(VkBuffer buffer, BufferBinding* out) {
+  if (!buffer) return false;
+  std::lock_guard<std::mutex> lock(g_buffer_mutex);
+  const auto it = g_buffers.find(buffer);
+  if (it == g_buffers.end()) return false;
+  *out = it->second;
+  return true;
+}
+
+bool read_host_memory(DeviceCtx* dev, VkDeviceMemory memory, VkDeviceSize offset, void* out,
+                      size_t bytes) {
+  if (!memory || !out || bytes == 0) return false;
+  // Fast/safe path: the application already mapped this memory. Never touch the
+  // mapping state, just read through the pointer it owns.
+  {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    const auto it = g_mapped_ranges.find(memory);
+    if (it != g_mapped_ranges.end() && it->second.ptr) {
+      const MappedRange& range = it->second;
+      if (offset >= range.offset && offset + bytes <= range.offset + range.size) {
+        std::memcpy(out, static_cast<const uint8_t*>(range.ptr) + (offset - range.offset),
+                    bytes);
+        return true;
+      }
+      return false;
+    }
+  }
+  if (!dev || !dev->down.MapMemory || !dev->down.UnmapMemory) return false;
+  void* mapped = nullptr;
+  if (dev->down.MapMemory(dev->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS ||
+      !mapped) {
+    return false;
+  }
+  std::memcpy(out, static_cast<const uint8_t*>(mapped) + offset, bytes);
+  dev->down.UnmapMemory(dev->device, memory);
+  return true;
+}
+
+// Reads the GPU-side indirect arguments when the buffer lives in host-visible
+// coherent memory. DXVK uploads indirect parameters through staging buffers on
+// many drivers, so an unknown result is itself useful evidence.
+void note_indirect_args(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset,
+                        bool indexed, uint32_t draw_count, uint32_t stride, VkBuffer count_buffer,
+                        VkDeviceSize count_buffer_offset, uint32_t max_draw_count) {
+  const Quirks& q = quirks();
+  if (!q.enabled || !q.log_indirect_args || !dev) return;
+  CmdState state = cmd_snapshot(cmd);
+  if (!state.graphics) return;
+
+  uint32_t probes = 0;
+  {
+    std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+    const auto it = g_pipelines.find(state.graphics);
+    if (it == g_pipelines.end()) return;
+    probes = it->second.indirect_probes;
+  }
+
+  BufferBinding binding;
+  const bool binding_known = buffer_binding_of(buffer, &binding);
+  const bool readable = binding_known && binding.host_visible && binding.host_coherent &&
+                        binding.memory != VK_NULL_HANDLE;
+  const uint32_t args_stride = stride ? stride : (indexed ? 20u : 16u);
+  const uint32_t args_size = indexed ? 20u : 16u;
+  const uint32_t sample_count = draw_count == 0 ? 1 : (draw_count < 2 ? draw_count : 2);
+
+  uint32_t count_value = 0;
+  bool count_known = false;
+  BufferBinding count_binding;
+  if (count_buffer && buffer_binding_of(count_buffer, &count_binding) &&
+      count_binding.host_visible && count_binding.host_coherent &&
+      count_binding.memory != VK_NULL_HANDLE &&
+      count_buffer_offset + 4 <= count_binding.size) {
+    uint32_t raw = 0;
+    if (read_host_memory(dev, count_binding.memory,
+                         static_cast<VkDeviceSize>(count_binding.offset) +
+                             static_cast<VkDeviceSize>(count_buffer_offset),
+                         &raw, sizeof(raw))) {
+      count_value = raw;
+      count_known = true;
+    }
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(g_pipeline_mutex);
+    const auto it = g_pipelines.find(state.graphics);
+    if (it == g_pipelines.end()) return;
+    PipelineRec& rec = it->second;
+    rec.indirect_probes = probes + 1;
+    rec.indirect_args_known = false;
+    if (readable) {
+      for (uint32_t i = 0; i < sample_count; ++i) {
+        const VkDeviceSize relative = offset + static_cast<VkDeviceSize>(i) * args_stride;
+        if (relative + args_size > binding.size) continue;
+        uint32_t raw[5] = {};
+        if (read_host_memory(dev, binding.memory,
+                             static_cast<VkDeviceSize>(binding.offset) + relative, raw,
+                             args_size)) {
+          rec.indirect_index_count = raw[0];
+          rec.indirect_instance_count = raw[1];
+          rec.indirect_first_index = raw[2];
+          rec.indirect_vertex_offset = static_cast<int32_t>(raw[3]);
+          rec.indirect_first_instance = indexed ? raw[4] : 0;
+          rec.indirect_args_known = true;
+          break;
+        }
+      }
+    }
+    rec.indirect_count_value_known = count_known ? 1u : 0u;
+    rec.indirect_count_value = count_value;
+  }
+
+  if (probes >= 4 || !log_enabled()) return;
+  std::string fields;
+  fields += "\"pipeline\":" + json_string(hex64(static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(state.graphics))));
+  fields += ",\"indexed\":" + json_bool(indexed);
+  fields += ",\"buffer\":" + json_string(hex64(static_cast<uint64_t>(
+                reinterpret_cast<uintptr_t>(buffer))));
+  fields += ",\"offset\":" + json_u64(offset);
+  fields += ",\"drawCount\":" + json_u32(draw_count);
+  fields += ",\"stride\":" + json_u32(args_stride);
+  fields += ",\"maxDrawCount\":" + json_u32(max_draw_count);
+  fields += ",\"hostVisible\":" + json_bool(binding_known && binding.host_visible);
+  fields += ",\"hostCoherent\":" + json_bool(binding_known && binding.host_coherent);
+  fields += ",\"argsReadable\":" + json_bool(readable);
+  fields += ",\"countValueKnown\":" + json_bool(count_known);
+  fields += ",\"countValue\":" + json_u32(count_value);
+
+  std::string samples;
+  if (readable) {
+    for (uint32_t i = 0; i < sample_count; ++i) {
+      const VkDeviceSize relative = offset + static_cast<VkDeviceSize>(i) * args_stride;
+      if (relative + args_size > binding.size) break;
+      uint32_t raw[5] = {};
+      if (!read_host_memory(dev, binding.memory,
+                            static_cast<VkDeviceSize>(binding.offset) + relative, raw,
+                            args_size)) {
+        break;
+      }
+      if (i) samples += ",";
+      samples += "{\"indexCount\":" + json_u32(raw[0]);
+      samples += ",\"instanceCount\":" + json_u32(raw[1]);
+      samples += ",\"firstIndex\":" + json_u32(raw[2]);
+      samples += ",\"vertexOffset\":" + json_i64(static_cast<int64_t>(static_cast<int32_t>(raw[3])));
+      samples += ",\"firstInstance\":" + json_u32(raw[4]) + "}";
+    }
+  }
+  fields += ",\"args\":[" + samples + "]";
+  log_event("draw", "indirect-args", fields);
+}
+
 void note_draw(VkCommandBuffer cmd, bool indexed, uint64_t vertex_or_index_count,
                uint32_t instance_count, uint32_t first_instance, uint32_t first_vertex,
                uint32_t first_index, int32_t vertex_offset, uint32_t indirect_count) {
@@ -1273,6 +1571,8 @@ void note_draw(VkCommandBuffer cmd, bool indexed, uint64_t vertex_or_index_count
   rec.last_indirect_count = indirect_count;
   rec.last_vertex_bindings = state.vertex_bindings;
   rec.last_vertex_first_offset = state.vertex_first_offset;
+  rec.last_vertex_buffer0 =
+      static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state.vertex_buffers[0]));
   rec.last_index_bound = state.index_bound;
   rec.last_index_offset = state.index_offset;
   rec.last_index_type = state.index_type;
@@ -1294,10 +1594,12 @@ VkResult hook_create_graphics_pipelines(DeviceCtx* dev, VkPipelineCache cache, u
   const Quirks& q = quirks();
   const bool patch_state =
       q.enabled && count > 0 && infos &&
-      (q.force_cull_none || q.force_wireframe || q.force_opaque || q.force_front_face != 0);
+      (q.force_cull_none || q.force_wireframe || q.force_opaque ||
+       q.force_no_stencil || q.force_depth_always || q.force_front_face != 0);
   std::vector<VkGraphicsPipelineCreateInfo> patched;
   std::vector<VkPipelineRasterizationStateCreateInfo> rasters(count);
   std::vector<VkPipelineColorBlendStateCreateInfo> blends(count);
+  std::vector<VkPipelineDepthStencilStateCreateInfo> depths(count);
   std::vector<std::vector<VkPipelineColorBlendAttachmentState>> attachments(count);
   const VkGraphicsPipelineCreateInfo* effective = infos;
   if (patch_state) {
@@ -1322,6 +1624,16 @@ VkResult hook_create_graphics_pipelines(DeviceCtx* dev, VkPipelineCache cache, u
         blends[i].pAttachments = attachments[i].data();
         patched[i].pColorBlendState = &blends[i];
       }
+      if ((q.force_no_stencil || q.force_depth_always) &&
+          patched[i].pDepthStencilState) {
+        depths[i] = *patched[i].pDepthStencilState;
+        if (q.force_no_stencil) depths[i].stencilTestEnable = VK_FALSE;
+        if (q.force_depth_always) {
+          depths[i].depthTestEnable = VK_TRUE;
+          depths[i].depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        }
+        patched[i].pDepthStencilState = &depths[i];
+      }
     }
     effective = patched.data();
   }
@@ -1331,7 +1643,11 @@ VkResult hook_create_graphics_pipelines(DeviceCtx* dev, VkPipelineCache cache, u
   if (infos && pipelines) {
     const bool want_state = q.enabled && q.log_pipelines && log_enabled();
     for (uint32_t i = 0; i < count; ++i) {
-      const std::string state = want_state ? pipeline_state_fields(&infos[i]) : std::string();
+      // Log the *effective* create info, not the application's original one:
+      // with PVRMINE_FORCE_* the driver sees the patched state, so reporting
+      // the unpatched struct made A/B runs unreadable (still cullMode 2).
+      const std::string state =
+          want_state ? pipeline_state_fields(&effective[i], patch_state) : std::string();
       record_pipeline(pipelines[i], VK_PIPELINE_BIND_POINT_GRAPHICS, infos[i].pStages,
                       infos[i].stageCount,
                       result == VK_SUCCESS && pipelines[i] != VK_NULL_HANDLE, state.c_str());
@@ -1409,6 +1725,8 @@ void hook_cmd_draw_indexed(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t index_c
 void hook_cmd_draw_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
                             VkDeviceSize offset, uint32_t draw_count, uint32_t stride) {
   note_draw(cmd, false, 0, 0, 0, 0, 0, 0, draw_count);
+  note_indirect_args(dev, cmd, buffer, offset, false, draw_count, stride, VK_NULL_HANDLE, 0,
+                     draw_count);
   if (dev && dev->down.CmdDrawIndirect) {
     dev->down.CmdDrawIndirect(cmd, buffer, offset, draw_count, stride);
   }
@@ -1417,8 +1735,36 @@ void hook_cmd_draw_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer
 void hook_cmd_draw_indexed_indirect(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
                                     VkDeviceSize offset, uint32_t draw_count, uint32_t stride) {
   note_draw(cmd, true, 0, 0, 0, 0, 0, 0, draw_count);
+  note_indirect_args(dev, cmd, buffer, offset, true, draw_count, stride, VK_NULL_HANDLE, 0,
+                     draw_count);
   if (dev && dev->down.CmdDrawIndexedIndirect) {
     dev->down.CmdDrawIndexedIndirect(cmd, buffer, offset, draw_count, stride);
+  }
+}
+
+void hook_cmd_draw_indirect_count(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                                  VkDeviceSize offset, VkBuffer count_buffer,
+                                  VkDeviceSize count_buffer_offset, uint32_t max_draw_count,
+                                  uint32_t stride) {
+  note_draw(cmd, false, 0, 0, 0, 0, 0, 0, max_draw_count);
+  note_indirect_args(dev, cmd, buffer, offset, false, max_draw_count, stride, count_buffer,
+                     count_buffer_offset, max_draw_count);
+  if (dev && dev->down.CmdDrawIndirectCount) {
+    dev->down.CmdDrawIndirectCount(cmd, buffer, offset, count_buffer, count_buffer_offset,
+                                   max_draw_count, stride);
+  }
+}
+
+void hook_cmd_draw_indexed_indirect_count(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                                          VkDeviceSize offset, VkBuffer count_buffer,
+                                          VkDeviceSize count_buffer_offset,
+                                          uint32_t max_draw_count, uint32_t stride) {
+  note_draw(cmd, true, 0, 0, 0, 0, 0, 0, max_draw_count);
+  note_indirect_args(dev, cmd, buffer, offset, true, max_draw_count, stride, count_buffer,
+                     count_buffer_offset, max_draw_count);
+  if (dev && dev->down.CmdDrawIndexedIndirectCount) {
+    dev->down.CmdDrawIndexedIndirectCount(cmd, buffer, offset, count_buffer,
+                                          count_buffer_offset, max_draw_count, stride);
   }
 }
 
@@ -1601,6 +1947,10 @@ VkResult hook_create_image_view(DeviceCtx* dev, const VkImageViewCreateInfo* cre
   if (!dev || !dev->down.CreateImageView) return VK_ERROR_INITIALIZATION_FAILED;
   const VkResult result =
       dev->down.CreateImageView(dev->device, create_info, allocator, view);
+  if (result == VK_SUCCESS && view && *view && create_info) {
+    std::lock_guard<std::mutex> lock(g_view_mutex);
+    g_view_formats[*view] = create_info->format;
+  }
 
   const Quirks& q = quirks();
   if (result == VK_SUCCESS && q.enabled && q.log_views && log_enabled() && create_info) {
@@ -1629,7 +1979,132 @@ VkResult hook_create_image_view(DeviceCtx* dev, const VkImageViewCreateInfo* cre
 
 void hook_destroy_image_view(DeviceCtx* dev, VkImageView view,
                              const VkAllocationCallbacks* allocator) {
+  {
+    std::lock_guard<std::mutex> lock(g_view_mutex);
+    g_view_formats.erase(view);
+  }
   if (dev && dev->down.DestroyImageView) dev->down.DestroyImageView(dev->device, view, allocator);
+}
+
+VkResult hook_create_buffer(DeviceCtx* dev, const VkBufferCreateInfo* create_info,
+                            const VkAllocationCallbacks* allocator, VkBuffer* buffer) {
+  if (!dev || !create_info || !dev->down.CreateBuffer) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result =
+      dev->down.CreateBuffer(dev->device, create_info, allocator, buffer);
+  if (result == VK_SUCCESS && buffer && *buffer) {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    BufferBinding& binding = g_buffers[*buffer];
+    binding.size = create_info->size;
+  }
+  return result;
+}
+
+VkResult hook_bind_buffer_memory(DeviceCtx* dev, VkBuffer buffer, VkDeviceMemory memory,
+                                 VkDeviceSize memory_offset) {
+  if (!dev || !dev->down.BindBufferMemory) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result =
+      dev->down.BindBufferMemory(dev->device, buffer, memory, memory_offset);
+  if (result == VK_SUCCESS) {
+    BufferBinding binding;
+    {
+      std::lock_guard<std::mutex> lock(g_buffer_mutex);
+      const auto it = g_buffers.find(buffer);
+      if (it != g_buffers.end()) binding = it->second;
+      const auto type = g_memory_types.find(memory);
+      if (type != g_memory_types.end()) binding.memory_type = type->second;
+      binding.memory = memory;
+      binding.offset = memory_offset;
+    }
+    if (dev->inst && dev->inst->down.GetPhysicalDeviceMemoryProperties &&
+        binding.memory_type != UINT32_MAX) {
+      VkPhysicalDeviceMemoryProperties props{};
+      dev->inst->down.GetPhysicalDeviceMemoryProperties(dev->physical, &props);
+      if (binding.memory_type < props.memoryTypeCount) {
+        const VkMemoryPropertyFlags flags =
+            props.memoryTypes[binding.memory_type].propertyFlags;
+        binding.host_visible = (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        binding.host_coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+      }
+    }
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    g_buffers[buffer] = binding;
+  }
+  return result;
+}
+
+void hook_destroy_buffer(DeviceCtx* dev, VkBuffer buffer,
+                         const VkAllocationCallbacks* allocator) {
+  {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    g_buffers.erase(buffer);
+  }
+  if (dev && dev->down.DestroyBuffer) dev->down.DestroyBuffer(dev->device, buffer, allocator);
+}
+
+VkResult hook_map_memory(DeviceCtx* dev, VkDeviceMemory memory, VkDeviceSize offset,
+                         VkDeviceSize size, VkMemoryMapFlags flags, void** data) {
+  if (!dev || !dev->down.MapMemory) return VK_ERROR_INITIALIZATION_FAILED;
+  const VkResult result =
+      dev->down.MapMemory(dev->device, memory, offset, size, flags, data);
+  if (result == VK_SUCCESS && data && *data) {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    MappedRange& range = g_mapped_ranges[memory];
+    range.ptr = *data;
+    range.offset = offset;
+    range.size = size == VK_WHOLE_SIZE ? UINT64_MAX - offset : size;
+  }
+  return result;
+}
+
+void hook_unmap_memory(DeviceCtx* dev, VkDeviceMemory memory) {
+  {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    g_mapped_ranges.erase(memory);
+  }
+  if (dev && dev->down.UnmapMemory) dev->down.UnmapMemory(dev->device, memory);
+}
+
+void hook_update_descriptor_sets(DeviceCtx* dev, uint32_t descriptor_write_count,
+                                 const VkWriteDescriptorSet* descriptor_writes,
+                                 uint32_t descriptor_copy_count,
+                                 const VkCopyDescriptorSet* descriptor_copies) {
+  (void)descriptor_copy_count;
+  (void)descriptor_copies;
+  const Quirks& q = quirks();
+  const bool want_log = q.enabled && q.log_descriptors && log_enabled();
+  if (want_log && descriptor_writes) {
+    static std::atomic<uint32_t> emitted{0};
+    for (uint32_t i = 0; i < descriptor_write_count; ++i) {
+      const VkWriteDescriptorSet& w = descriptor_writes[i];
+      const bool image_type =
+          w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+          w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ||
+          w.descriptorType == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT ||
+          w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+      if (!image_type || !w.pImageInfo) continue;
+      if (emitted.fetch_add(1, std::memory_order_relaxed) >= 4000) break;
+      for (uint32_t j = 0; j < w.descriptorCount; ++j) {
+        const VkDescriptorImageInfo& info = w.pImageInfo[j];
+        std::string fields;
+        fields += "\"set\":" + json_string(hex64(static_cast<uint64_t>(
+                      reinterpret_cast<uintptr_t>(w.dstSet))));
+        fields += ",\"binding\":" + json_u32(w.dstBinding);
+        fields += ",\"arrayElement\":" + json_u32(w.dstArrayElement + j);
+        fields += ",\"type\":" + json_u32(static_cast<uint32_t>(w.descriptorType));
+        fields += ",\"imageView\":" + json_string(hex64(static_cast<uint64_t>(
+                      reinterpret_cast<uintptr_t>(info.imageView))));
+        fields += ",\"viewFormat\":" + json_string(format_name(view_format_of(info.imageView)));
+        fields += ",\"sampler\":" + json_string(hex64(static_cast<uint64_t>(
+                      reinterpret_cast<uintptr_t>(info.sampler))));
+        fields += ",\"imageLayout\":" + json_u32(static_cast<uint32_t>(info.imageLayout));
+        log_event("descriptor", "update", fields);
+      }
+    }
+  }
+  if (dev && dev->down.UpdateDescriptorSets) {
+    dev->down.UpdateDescriptorSets(dev->device, descriptor_write_count, descriptor_writes,
+                                   descriptor_copy_count, descriptor_copies);
+  }
 }
 
 void hook_cmd_bind_vertex_buffers(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t first_binding,
@@ -1641,9 +2116,34 @@ void hook_cmd_bind_vertex_buffers(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t 
     CmdState& state = g_cmds[cmd];
     state.vertex_bindings = first_binding + binding_count;
     if (offsets && binding_count > 0) state.vertex_first_offset = offsets[0];
+    for (uint32_t i = 0; i < binding_count && first_binding + i < 8; ++i) {
+      state.vertex_buffers[first_binding + i] = buffers ? buffers[i] : VK_NULL_HANDLE;
+      state.vertex_offsets[first_binding + i] = offsets ? offsets[i] : 0;
+    }
   }
   if (dev && dev->down.CmdBindVertexBuffers) {
     dev->down.CmdBindVertexBuffers(cmd, first_binding, binding_count, buffers, offsets);
+  }
+}
+
+void hook_cmd_bind_vertex_buffers2(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t first_binding,
+                                   uint32_t binding_count, const VkBuffer* buffers,
+                                   const VkDeviceSize* offsets, const VkDeviceSize* sizes,
+                                   const VkDeviceSize* strides) {
+  const Quirks& q = quirks();
+  if (q.enabled && q.log_bindings && q.log_draws) {
+    std::lock_guard<std::mutex> lock(g_cmd_mutex);
+    CmdState& state = g_cmds[cmd];
+    state.vertex_bindings = first_binding + binding_count;
+    if (offsets && binding_count > 0) state.vertex_first_offset = offsets[0];
+    for (uint32_t i = 0; i < binding_count && first_binding + i < 8; ++i) {
+      state.vertex_buffers[first_binding + i] = buffers ? buffers[i] : VK_NULL_HANDLE;
+      state.vertex_offsets[first_binding + i] = offsets ? offsets[i] : 0;
+    }
+  }
+  if (dev && dev->down.CmdBindVertexBuffers2) {
+    dev->down.CmdBindVertexBuffers2(cmd, first_binding, binding_count, buffers, offsets, sizes,
+                                    strides);
   }
 }
 
@@ -1848,6 +2348,9 @@ struct SwapchainInfo {
   VkFormat format = VK_FORMAT_UNDEFINED;
   VkExtent2D extent{0, 0};
   VkImageUsageFlags usage = 0;
+  // Queue family the swapchain was created for. VK_QUEUE_FAMILY_IGNORED means
+  // CONCURRENT sharing, where any enabled family is allowed.
+  uint32_t queue_family = UINT32_MAX;
   std::vector<VkImage> images;
 };
 
@@ -1857,6 +2360,10 @@ std::unordered_map<VkSwapchainKHR, SwapchainInfo> g_swapchains;
 // fallback at dump time if the presented handle was never registered.
 SwapchainInfo g_last_swapchain;
 bool g_has_last_swapchain = false;
+// Once a dump submission times out the GPU may still read the copy buffer and
+// command buffer. Freeing them caused a use-after-free/hang on BXM, so later
+// dump triggers are skipped for the rest of the process instead of retrying.
+std::atomic<bool> g_dump_disabled{false};
 
 uint32_t bytes_per_texel(VkFormat format) {
   switch (format) {
@@ -1940,12 +2447,13 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   // "frame not reached yet" when only the JSONL log was available.
   bool reported = false;
   bool fail_emitted = false;
+  uint32_t reported_family = queue_family_for(dev, queue);
   auto fail = [&](const std::string& reason) {
     fail_emitted = true;
     std::string fields;
     fields += "\"frame\":" + json_u64(present_index);
     fields += ",\"reason\":" + json_string(reason);
-    fields += ",\"queueFamily\":" + json_u32(queue_family_for(dev, queue));
+    fields += ",\"queueFamily\":" + json_u32(reported_family);
     log_event("dump", "failed", fields);
     log_line('W', "DUMP frame=%llu failed: %s", static_cast<unsigned long long>(present_index),
              reason.c_str());
@@ -2056,12 +2564,32 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   d.BindBufferMemory(dev->device, buffer, memory, 0);
 
   VkCommandPoolCreateInfo pool_info{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-  uint32_t family = queue_family_for(dev, queue);
-  if (family == UINT32_MAX) {
+  // Prefer the queue family the swapchain was created for. Resolving the
+  // family from the vkGetDeviceQueue registry failed on the BXM run
+  // (queueFamily=4294967295), which then created the command pool on family 0
+  // while submitting to a queue from another family: invalid, and the submit
+  // never signalled the fence. Info's family is authoritative for the image.
+  uint32_t family = info.queue_family;
+  if (family == UINT32_MAX || family == VK_QUEUE_FAMILY_IGNORED) {
+    family = queue_family_for(dev, queue);
+  }
+  if (family == UINT32_MAX || family == VK_QUEUE_FAMILY_IGNORED) {
     std::lock_guard<std::mutex> lock(dev->queues_mutex);
     if (!dev->enabled_queue_families.empty()) family = dev->enabled_queue_families[0];
   }
-  if (family == UINT32_MAX) family = find_queue_family(dev, queue);
+  if (family == UINT32_MAX || family == VK_QUEUE_FAMILY_IGNORED) {
+    family = find_queue_family(dev, queue);
+  }
+  reported_family = family;
+  // Submit on a queue that provably belongs to `family`. The present queue
+  // handle may belong to a different family when the swapchain uses CONCURRENT
+  // sharing, so never assume it matches the pool.
+  VkQueue dump_queue = queue;
+  if (d.GetDeviceQueue) {
+    VkQueue same_family = VK_NULL_HANDLE;
+    d.GetDeviceQueue(dev->device, family, 0, &same_family);
+    if (same_family) dump_queue = same_family;
+  }
   pool_info.queueFamilyIndex = family;
   log_line('I', "DUMP frame=%llu begin family=%u format=%s %ux%u imageIndex=%u",
            static_cast<unsigned long long>(present_index), family,
@@ -2094,6 +2622,8 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
   }
 
   bool ok = false;
+  bool submitted = false;
+  bool gpu_done = false;
   if (pool_res == VK_SUCCESS && cb_res == VK_SUCCESS && fence_res == VK_SUCCESS) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -2134,15 +2664,17 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
         VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &cmd;
-        const VkResult submit_res = d.QueueSubmit(queue, 1, &submit, fence);
+        const VkResult submit_res = d.QueueSubmit(dump_queue, 1, &submit, fence);
         if (submit_res != VK_SUCCESS) {
           fail("queue-submit-failed:" + std::string(result_name(submit_res)));
         } else {
+          submitted = true;
           const VkResult wait_res =
               d.WaitForFences(dev->device, 1, &fence, VK_TRUE, 2000000000ull);
           if (wait_res != VK_SUCCESS) {
             fail("fence-wait-failed:" + std::string(result_name(wait_res)));
           } else {
+            gpu_done = true;
             void* mapped = nullptr;
             const VkResult map_res =
                 d.MapMemory(dev->device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
@@ -2187,6 +2719,18 @@ void dump_swapchain_image(DeviceCtx* dev, VkQueue queue, VkSwapchainKHR swapchai
 
   if (!reported && !fail_emitted) fail("command-setup-submit-or-map-failed");
 
+  if (submitted && !gpu_done) {
+    // The fence never signalled. The GPU may still be reading the command
+    // buffer and writing the host buffer, so destroying either here is a
+    // use-after-free (observed as a hard freeze right after the timeout).
+    // Leak them and stop dumping for the rest of the process.
+    g_dump_disabled.store(true, std::memory_order_relaxed);
+    log_line('W', "DUMP frame=%llu leaked fence/pool/memory/buffer after submit "
+                  "timeout (safe: GPU may still be using them); further dumps disabled",
+             static_cast<unsigned long long>(present_index));
+    return;
+  }
+
   if (fence && d.DestroyFence) d.DestroyFence(dev->device, fence, nullptr);
   if (pool && d.DestroyCommandPool) d.DestroyCommandPool(dev->device, pool, nullptr);
   if (d.UnmapMemory && memory) {
@@ -2209,7 +2753,8 @@ VkResult hook_queue_present(DeviceCtx* dev, VkQueue queue, const VkPresentInfoKH
   const uint64_t global_index = g_global_presents.fetch_add(1, std::memory_order_relaxed) + 1;
 
   const Quirks& q = quirks();
-  if (should_dump_frame(q, global_index) && present_info &&
+  if (!g_dump_disabled.load(std::memory_order_relaxed) &&
+      should_dump_frame(q, global_index) && present_info &&
       present_info->swapchainCount > 0 && present_info->pSwapchains &&
       present_info->pImageIndices) {
     for (uint32_t i = 0; i < present_info->swapchainCount; ++i) {
@@ -2317,6 +2862,10 @@ VkResult hook_create_swapchain(DeviceCtx* dev, const VkSwapchainCreateInfoKHR* c
           info.format = ci->imageFormat;
           info.extent = ci->imageExtent;
           info.usage = effective->imageUsage;
+          info.queue_family =
+              (ci->queueFamilyIndexCount > 0 && ci->pQueueFamilyIndices)
+                  ? ci->pQueueFamilyIndices[0]
+                  : static_cast<uint32_t>(VK_QUEUE_FAMILY_IGNORED);
           info.images = images;
           g_swapchains[*swapchain] = info;
           g_last_swapchain = info;
@@ -2372,6 +2921,10 @@ VkResult hook_allocate_memory(DeviceCtx* dev, const VkMemoryAllocateInfo* ci,
   if (!dev || !ci || !dev->down.AllocateMemory) return VK_ERROR_INITIALIZATION_FAILED;
   const VkResult result = dev->down.AllocateMemory(dev->device, ci, allocator, memory);
   dev->allocations.fetch_add(1, std::memory_order_relaxed);
+  if (result == VK_SUCCESS && memory && *memory) {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    g_memory_types[*memory] = ci->memoryTypeIndex;
+  }
 
   if (log_enabled()) {
     std::string fields;
@@ -2384,6 +2937,11 @@ VkResult hook_allocate_memory(DeviceCtx* dev, const VkMemoryAllocateInfo* ci,
 }
 
 void hook_free_memory(DeviceCtx* dev, VkDeviceMemory memory, const VkAllocationCallbacks* allocator) {
+  {
+    std::lock_guard<std::mutex> lock(g_buffer_mutex);
+    g_memory_types.erase(memory);
+    g_mapped_ranges.erase(memory);
+  }
   if (dev && dev->down.FreeMemory) dev->down.FreeMemory(dev->device, memory, allocator);
 }
 

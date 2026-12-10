@@ -240,8 +240,28 @@ void build_device_dispatch(DeviceCtx& dev) {
       reinterpret_cast<PFN_vkDestroyImageView>(dev_fn("vkDestroyImageView"));
   dev.down.CmdBindVertexBuffers =
       reinterpret_cast<PFN_vkCmdBindVertexBuffers>(dev_fn("vkCmdBindVertexBuffers"));
+  dev.down.CmdBindVertexBuffers2 =
+      reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(dev_fn("vkCmdBindVertexBuffers2"));
+  if (!dev.down.CmdBindVertexBuffers2) {
+    dev.down.CmdBindVertexBuffers2 = reinterpret_cast<PFN_vkCmdBindVertexBuffers2>(
+        dev_fn("vkCmdBindVertexBuffers2EXT"));
+  }
   dev.down.CmdBindIndexBuffer =
       reinterpret_cast<PFN_vkCmdBindIndexBuffer>(dev_fn("vkCmdBindIndexBuffer"));
+  dev.down.CmdDrawIndirectCount =
+      reinterpret_cast<PFN_vkCmdDrawIndirectCount>(dev_fn("vkCmdDrawIndirectCount"));
+  if (!dev.down.CmdDrawIndirectCount) {
+    dev.down.CmdDrawIndirectCount = reinterpret_cast<PFN_vkCmdDrawIndirectCount>(
+        dev_fn("vkCmdDrawIndirectCountKHR"));
+  }
+  dev.down.CmdDrawIndexedIndirectCount =
+      reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCount>(dev_fn("vkCmdDrawIndexedIndirectCount"));
+  if (!dev.down.CmdDrawIndexedIndirectCount) {
+    dev.down.CmdDrawIndexedIndirectCount = reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCount>(
+        dev_fn("vkCmdDrawIndexedIndirectCountKHR"));
+  }
+  dev.down.UpdateDescriptorSets =
+      reinterpret_cast<PFN_vkUpdateDescriptorSets>(dev_fn("vkUpdateDescriptorSets"));
   dev.down.DeviceWaitIdle =
       reinterpret_cast<PFN_vkDeviceWaitIdle>(dev_fn("vkDeviceWaitIdle"));
 }

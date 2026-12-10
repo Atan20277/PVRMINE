@@ -283,3 +283,69 @@ PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_OPAQUE=1 ./run-game
 
 อย่า export `PVRMINE_MASK_EXT` ในรอบนี้ เพราะ log 5488 ยัง mask
 `VK_KHR_sampler_ycbcr_conversion` อยู่ทั้งที่ไม่ได้ช่วยอะไร
+
+---
+
+# อัปเดต M3.3 — log 12678 (0.4.1-m3) และ v0.4.2-m3
+
+ผลจาก `pvrmine-12678.jsonl` (71.6 วินาที, 301 present, 164 pipeline,
+13,736 draw summaries, dump frame 300 หนึ่งครั้ง):
+
+- pipeline ตัวละครทุกตัว `SUCCESS` และ "วาดจริง" ทั้งหมด (เช่น
+  `0xb40000703b2dca80` 4 draw/3456 index, `0xb40000703b2a2cc0`
+  2 draw/12 index) — ปัญหาไม่ใช่ pipeline พัง
+- pipeline ตัวละครไม่ได้เป็น indirect อย่างเดียว: draw ที่เห็นมี
+  `lastIndirectCount:0` พร้อม index count จริง; มีเพียง
+  `0xb40000703b3930a0` ที่เป็น indirect (index count ที่บันทึกได้ 0)
+- fragment shader `0xe9f7bb60d7329c8e` **ไม่มี `OpKill`/`OpDemote`**
+  → ตัดสมมติฐาน alpha test/discard ออก
+- `PVRMINE_FORCE_CULL_NONE=1` patch จริง แต่ log ยังโชว์ `cullMode:2`
+  เพราะไป log struct เดิม → ผล A/B อ่านไม่ได้ (แก้แล้วใน M3.3)
+- `lastVertexBindings=0` ทุก draw เพราะยังไม่ hook
+  `vkCmdBindVertexBuffers2`/`EXT` → เป็นช่องว่างของ instrumentation
+  ไม่ใช่สาเหตุที่ตัวละครหาย
+- อาการค้าง 2.157 วินาทีคือ dump: present 299 (69,448 ms) → dump submit →
+  `vkWaitForFences` ได้ `VK_TIMEOUT` (2 s) ที่ 71,604 ms → present 300
+  (71,605 ms) แล้ว log จบ; dump บล็อก present thread และ path ที่ fail
+  ไป destroy fence/pool/buffer/memory ทั้งที่ GPU อาจยังใช้อยู่
+  (เสี่ยง use-after-free) พร้อมรายงาน `queueFamily:4294967295` เพราะ
+  lambda ไป resolve present queue ใหม่แทนที่จะใช้ family ของ pool
+
+v0.4.2-m3 (M3.3) ที่ลงมือแล้ว:
+
+- **pipeline/create log สถานะที่ patch แล้วจริง** (`patched:true`) +
+  stencil front/back, depth bounds, dynamic-rendering formats, dynamic
+  states, vertex attribute ครบ
+- **hook `vkCmdBindVertexBuffers2`/`EXT`** ทำให้ `lastVertexBindings`,
+  `lastVertexFirstOffset`, `lastVertexBuffer0` มีค่าจริง
+- **hook `vkCmdDraw*IndirectCount`** และอ่าน indirect args จากบัฟเฟอร์
+  host-visible ได้: `indirectArgsKnown`, `lastIndirectIndexCount`,
+  `lastIndirectInstanceCount`, `lastIndirectCountValue` +
+  event `draw/indirect-args`
+- **ติดตาม buffer/memory และ map/unmap** เพื่ออ่าน indirect args โดย
+  **ไม่** map/unmap ซ้ำทับ persistent mapping ของ DXVK
+- **`PVRMINE_LOG_DESCRIPTORS=1`** log `descriptor/update` พร้อม
+  `viewFormat` ของ texture ที่ bind (เห็น texture ผิด/ดำ/เขียวได้ตรง)
+- **สวิตช์ใหม่ปิดโดยค่าเริ่มต้น**: `PVRMINE_FORCE_NO_STENCIL=1`,
+  `PVRMINE_FORCE_DEPTH_ALWAYS=1` (ใช้ร่วมกับ `FORCE_OPAQUE`,
+  `FORCE_CULL_NONE`, `FORCE_WIREFRAME` เดิม)
+- **dump ปลอดภัยขึ้น**: timeout แล้วไม่ free fence/pool/buffer/memory
+  ( leak + ปิด dump ที่เหลือ ), สร้าง pool บน family ของ swapchain,
+  submit บน queue ที่อยู่ family เดียวกันจริง และรายงาน family นั้น
+
+รอบหน้าที่ขอ (เน้นหลักฐาน ไม่เดา):
+
+```sh
+# baseline: ดู effective state + indirect args (ปิด dump ก่อน)
+PVRMINE_DUMP_FRAMES= ./run-game
+
+# แยกสมมติฐาน depth / stencil
+PVRMINE_FORCE_NO_STENCIL=1 ./run-game
+PVRMINE_FORCE_DEPTH_ALWAYS=1 ./run-game
+```
+
+สิ่งที่ต้องเห็นใน log ของ pipeline ตัวละคร: `lastVertexBindings > 0`,
+`indirectArgsKnown:true` และ `lastIndirectIndexCount`/
+`lastIndirectCountValue` ไม่เป็นศูนย์; ถ้าเป็นศูนย์หรือ `viewFormat`
+เป็น `VK_FORMAT_UNDEFINED`/format ของ depth แปลว่า resource ตัวนั้นหาย
+ตรงจุด

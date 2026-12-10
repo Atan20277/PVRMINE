@@ -77,7 +77,16 @@ VKAPI_ATTR void VKAPI_CALL layer_GetDeviceQueue2(VkDevice, const VkDeviceQueueIn
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView*);
 VKAPI_ATTR void VKAPI_CALL layer_DestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*);
 VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*, const VkDeviceSize*);
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers2(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*, const VkDeviceSize*, const VkDeviceSize*, const VkDeviceSize*);
 VKAPI_ATTR void VKAPI_CALL layer_CmdBindIndexBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkIndexType);
+VKAPI_ATTR void VKAPI_CALL layer_CmdDrawIndirectCount(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
+VKAPI_ATTR void VKAPI_CALL layer_CmdDrawIndexedIndirectCount(VkCommandBuffer, VkBuffer, VkDeviceSize, VkBuffer, VkDeviceSize, uint32_t, uint32_t);
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateBuffer(VkDevice, const VkBufferCreateInfo*, const VkAllocationCallbacks*, VkBuffer*);
+VKAPI_ATTR void VKAPI_CALL layer_DestroyBuffer(VkDevice, VkBuffer, const VkAllocationCallbacks*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize);
+VKAPI_ATTR VkResult VKAPI_CALL layer_MapMemory(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkMemoryMapFlags, void**);
+VKAPI_ATTR void VKAPI_CALL layer_UnmapMemory(VkDevice, VkDeviceMemory);
+VKAPI_ATTR void VKAPI_CALL layer_UpdateDescriptorSets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, const VkCopyDescriptorSet*);
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL layer_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 
@@ -174,7 +183,26 @@ const NameEntry kDeviceEntries[] = {
     {"vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyImageView)},
     {"vkCmdBindVertexBuffers",
      reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindVertexBuffers)},
+    {"vkCmdBindVertexBuffers2",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindVertexBuffers2)},
+    {"vkCmdBindVertexBuffers2EXT",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindVertexBuffers2)},
     {"vkCmdBindIndexBuffer", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindIndexBuffer)},
+    {"vkCmdDrawIndirectCount",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdDrawIndirectCount)},
+    {"vkCmdDrawIndirectCountKHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdDrawIndirectCount)},
+    {"vkCmdDrawIndexedIndirectCount",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdDrawIndexedIndirectCount)},
+    {"vkCmdDrawIndexedIndirectCountKHR",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdDrawIndexedIndirectCount)},
+    {"vkCreateBuffer", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateBuffer)},
+    {"vkDestroyBuffer", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyBuffer)},
+    {"vkBindBufferMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_BindBufferMemory)},
+    {"vkMapMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_MapMemory)},
+    {"vkUnmapMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_UnmapMemory)},
+    {"vkUpdateDescriptorSets",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_UpdateDescriptorSets)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_FreeMemory)},
 };
@@ -685,10 +713,74 @@ VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers(VkCommandBuffer cmd, uint3
   DeviceCtx* ctx = first_device();
   if (ctx) hook_cmd_bind_vertex_buffers(ctx, cmd, first_binding, binding_count, buffers, offsets);
 }
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers2(
+    VkCommandBuffer cmd, uint32_t first_binding, uint32_t binding_count, const VkBuffer* buffers,
+    const VkDeviceSize* offsets, const VkDeviceSize* sizes, const VkDeviceSize* strides) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_bind_vertex_buffers2(ctx, cmd, first_binding, binding_count, buffers, offsets, sizes,
+                                  strides);
+  }
+}
 VKAPI_ATTR void VKAPI_CALL layer_CmdBindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer,
                                                     VkDeviceSize offset, VkIndexType index_type) {
   DeviceCtx* ctx = first_device();
   if (ctx) hook_cmd_bind_index_buffer(ctx, cmd, buffer, offset, index_type);
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdDrawIndirectCount(
+    VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkBuffer count_buffer,
+    VkDeviceSize count_buffer_offset, uint32_t max_draw_count, uint32_t stride) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_draw_indirect_count(ctx, cmd, buffer, offset, count_buffer, count_buffer_offset,
+                                 max_draw_count, stride);
+  }
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdDrawIndexedIndirectCount(
+    VkCommandBuffer cmd, VkBuffer buffer, VkDeviceSize offset, VkBuffer count_buffer,
+    VkDeviceSize count_buffer_offset, uint32_t max_draw_count, uint32_t stride) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) {
+    hook_cmd_draw_indexed_indirect_count(ctx, cmd, buffer, offset, count_buffer,
+                                         count_buffer_offset, max_draw_count, stride);
+  }
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateBuffer(VkDevice device,
+                                                  const VkBufferCreateInfo* ci,
+                                                  const VkAllocationCallbacks* allocator,
+                                                  VkBuffer* buffer) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_buffer(ctx, ci, allocator, buffer);
+}
+VKAPI_ATTR void VKAPI_CALL layer_DestroyBuffer(VkDevice device, VkBuffer buffer,
+                                               const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_buffer(ctx, buffer, allocator);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_BindBufferMemory(VkDevice device, VkBuffer buffer,
+                                                      VkDeviceMemory memory,
+                                                      VkDeviceSize memory_offset) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_bind_buffer_memory(ctx, buffer, memory, memory_offset);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_MapMemory(VkDevice device, VkDeviceMemory memory,
+                                               VkDeviceSize offset, VkDeviceSize size,
+                                               VkMemoryMapFlags flags, void** data) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_map_memory(ctx, memory, offset, size, flags, data);
+}
+VKAPI_ATTR void VKAPI_CALL layer_UnmapMemory(VkDevice device, VkDeviceMemory memory) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_unmap_memory(ctx, memory);
+}
+VKAPI_ATTR void VKAPI_CALL layer_UpdateDescriptorSets(
+    VkDevice device, uint32_t write_count, const VkWriteDescriptorSet* writes,
+    uint32_t copy_count, const VkCopyDescriptorSet* copies) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_update_descriptor_sets(ctx, write_count, writes, copy_count, copies);
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,

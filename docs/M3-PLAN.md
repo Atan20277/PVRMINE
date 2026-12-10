@@ -298,3 +298,110 @@ PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_OPAQUE=1 ./run-game
 
 Do not export `PVRMINE_MASK_EXT` in these runs; the 5488 log still had
 `VK_KHR_sampler_ycbcr_conversion` masked even though it changes nothing.
+
+### M3.3 analysis — log 12678 (0.4.1-m3)
+
+Source: `pvrmine-12678.jsonl`, 71.6 s, 301 presents, 164 pipelines,
+13,736 draw summaries, one dump trigger at frame 300.
+
+Character pipelines (all created around 64.3 s, all `SUCCESS`, all drew):
+
+| pipeline | vertex shader | fragment shader | draws |
+|---|---|---|---|
+| `0xb40000703b3930a0` | `0xa1ff01491d4edd87` | `0xe9f7bb60d7329c8e` | indirect + direct |
+| `0xb40000703b2dca80` | `0x62a914cbfee64d5e` | `0xe9f7bb60d7329c8e` | 4 / 3456, 2 / 1728 |
+| `0xb40000703b2a2cc0` | `0x62a914cbfee64d5e` | `0xe9f7bb60d7329c8e` | 2 / 12 |
+| `0xb40000703b36fd20` | `0x62a914cbfee64d5e` | `0xe9f7bb60d7329c8e` | 3 / 288 |
+| `0xb40000703b2d9830` | `0x044dea618fcda306` | ... | 7 / 42, 13 / 78 |
+
+Findings:
+
+- The character pipeline is **not** an indirect-only path: visible
+  character draws use `lastIndirectCount:0` with real index counts. The
+  "indirect args are zero" theory only applies to
+  `0xb40000703b3930a0` (`lastIndirectCount:1`, 8 summaries, 27 indexed
+  draws, recorded index count 0).
+- Fragment shader `0xe9f7bb60d7329c8e` has **no `OpKill`/`OpDemote`**,
+  so alpha test/discard is not hiding the character.
+- `PVRMINE_FORCE_CULL_NONE=1` patched the pipeline, but the log still
+  reported `cullMode:2` because the original (unpatched) create info was
+  logged. The A/B result was therefore unreadable.
+- `lastVertexBindings` stayed 0 for all 13,736 draws because
+  `vkCmdBindVertexBuffers2`/`EXT` was not hooked — an instrumentation gap,
+  not a render cause.
+- The 2.157 s freeze is the frame dump: present 299 at 69,448 ms, dump
+  submit then `vkWaitForFences` returned `VK_TIMEOUT` (2 s) at 71,604 ms,
+  present 300 at 71,605 ms, log ends 16 ms later. The dump blocks the
+  present thread. The failed path then destroyed the fence/pool/buffer/
+  memory while the GPU copy could still be pending (use-after-free risk),
+  and `queueFamily:4294967295` was reported because the failure lambda
+  re-resolved the present queue instead of using the pool family.
+
+Not yet observable: indirect argument contents, real vertex bindings,
+descriptor texture formats, effective stencil/depth state, framebuffer
+formats of the character pass. That is exactly what M3.3 adds.
+
+### M3.3 implemented in v0.4.2-m3
+
+Diagnostics (default off unless noted):
+
+- **Effective pipeline state logging.** `pipeline/create` now logs the
+  patched `VkGraphicsPipelineCreateInfo` (`patched:true`) instead of the
+  application's struct, and adds stencil front/back ops and masks, depth
+  bounds, dynamic-rendering color/depth/stencil formats, dynamic states
+  and full vertex attribute info. An A/B run is now readable.
+- **Vertex binding coverage.** `vkCmdBindVertexBuffers2` and
+  `vkCmdBindVertexBuffers2EXT` are hooked, so `lastVertexBindings`,
+  `lastVertexFirstOffset` and `lastVertexBuffer0` are real for DXVK's
+  modern path.
+- **Indirect calls.** `vkCmdDrawIndirectCount(KHR)` and
+  `vkCmdDrawIndexedIndirectCount(KHR)` are hooked and counted.
+- **Indirect argument readback.** Buffers are tracked through
+  `vkCreateBuffer`/`vkBindBufferMemory`/`vkAllocateMemory`, and
+  `vkMapMemory`/`vkUnmapMemory` state is recorded so PVRMINE can read a
+  host-visible indirect buffer **without** remapping DXVK's persistent
+  mapping (double-map/unmap would be invalid and could break DXVK).
+  `draw/summary` gains `indirectArgsKnown`, `lastIndirectIndexCount`,
+  `lastIndirectInstanceCount`, `lastIndirectFirstIndex`,
+  `lastIndirectVertexOffset`, `lastIndirectFirstInstance`,
+  `lastIndirectCountValue`; the first four probes per pipeline also emit
+  `draw/indirect-args` with the raw rows.
+- **Descriptor texture formats.** `PVRMINE_LOG_DESCRIPTORS=1` emits
+  `descriptor/update` with `viewFormat`, view handle, sampler and layout
+  for sampled-image writes.
+- **New default-off render fallbacks:** `PVRMINE_FORCE_NO_STENCIL=1`
+  (`stencilTestEnable=false`) and `PVRMINE_FORCE_DEPTH_ALWAYS=1` (depth
+  test on, compare `ALWAYS`). Existing `FORCE_OPAQUE`, `FORCE_CULL_NONE`
+  and `FORCE_WIREFRAME` are unchanged.
+- **Dump safety.** A fence timeout no longer blocks or frees GPU-owned
+  objects: the dump leaks them, logs it, and disables further dumps for
+  the process. The dump command pool is created on the swapchain's queue
+  family and submitted on a queue that provably belongs to it, and the
+  failure record reports that family. `TRANSFER_SRC` is added only when
+  both the surface and the swapchain format support it (existing check).
+
+Recommended evidence run (one baseline + one A/B):
+
+```sh
+# Baseline with indirect-args + effective state; dump off (the BXM dump
+# timeout is a separate, now-safe path).
+PVRMINE_DUMP_FRAMES= ./run-game
+
+# If depth/stencil is suspected, isolate each one.
+PVRMINE_FORCE_NO_STENCIL=1 ./run-game
+PVRMINE_FORCE_DEPTH_ALWAYS=1 ./run-game
+
+# Re-run culling/opacity A/B now that the logged state is the effective one.
+PVRMINE_FORCE_CULL_NONE=1 ./run-game
+PVRMINE_FORCE_OPAQUE=1 ./run-game
+
+# BDA was masked in 12678; compare with the driver's real BDA path.
+PVRMINE_MASK_BDA=0 ./run-game
+```
+
+Then check for the character pipelines:
+`lastVertexBindings > 0`, `indirectArgsKnown:true` with non-zero
+`lastIndirectIndexCount`/`lastIndirectCountValue`, and (with
+`PVRMINE_LOG_DESCRIPTORS=1`) the `viewFormat` of the character's sampled
+textures. A zero argument row or a `viewFormat` of
+`VK_FORMAT_UNDEFINED`/depth format points at the exact missing resource.

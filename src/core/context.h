@@ -94,8 +94,15 @@ struct DeviceDispatch {
   PFN_vkCreateImageView CreateImageView = nullptr;
   PFN_vkDestroyImageView DestroyImageView = nullptr;
   PFN_vkCmdBindVertexBuffers CmdBindVertexBuffers = nullptr;
+  PFN_vkCmdBindVertexBuffers2 CmdBindVertexBuffers2 = nullptr;
   PFN_vkCmdBindIndexBuffer CmdBindIndexBuffer = nullptr;
+  PFN_vkCmdDrawIndirectCount CmdDrawIndirectCount = nullptr;
+  PFN_vkCmdDrawIndexedIndirectCount CmdDrawIndexedIndirectCount = nullptr;
   PFN_vkDeviceWaitIdle DeviceWaitIdle = nullptr;
+
+  // M3.3: buffer/memory tracking for indirect-argument readback and
+  // descriptor-content diagnostics.
+  PFN_vkUpdateDescriptorSets UpdateDescriptorSets = nullptr;
 };
 
 struct InstanceCtx {

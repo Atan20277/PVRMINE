@@ -388,6 +388,46 @@ void test_m3_2_helpers() {
   check(!should_dump_frame(q, 42), "disabled dumps nothing");
 }
 
+void test_m3_3_quirks() {
+  unsetenv("PVRMINE_DISABLE");
+  unsetenv("PVRMINE_FORCE_NO_STENCIL");
+  unsetenv("PVRMINE_FORCE_DEPTH_ALWAYS");
+  unsetenv("PVRMINE_LOG_DESCRIPTORS");
+  unsetenv("PVRMINE_LOG_INDIRECT_ARGS");
+  unsetenv("PVRMINE_FORCE_OPAQUE");
+  Quirks defaults = pvrmine::detail::load_quirks();
+  check(defaults.enabled, "m3.3 default enabled");
+  check(!defaults.force_no_stencil, "force no stencil default off");
+  check(!defaults.force_depth_always, "force depth always default off");
+  check(!defaults.log_descriptors, "descriptor logging default off");
+  check(defaults.log_indirect_args, "indirect args logging default on");
+
+  setenv("PVRMINE_FORCE_NO_STENCIL", "1", 1);
+  setenv("PVRMINE_FORCE_DEPTH_ALWAYS", "1", 1);
+  setenv("PVRMINE_FORCE_OPAQUE", "1", 1);
+  setenv("PVRMINE_LOG_DESCRIPTORS", "1", 1);
+  setenv("PVRMINE_LOG_INDIRECT_ARGS", "0", 1);
+  Quirks tuned = pvrmine::detail::load_quirks();
+  check(tuned.force_no_stencil, "force no stencil parsed");
+  check(tuned.force_depth_always, "force depth always parsed");
+  check(tuned.force_opaque, "force opaque parsed");
+  check(tuned.log_descriptors, "descriptor logging parsed");
+  check(!tuned.log_indirect_args, "indirect args logging can be disabled");
+
+  setenv("PVRMINE_DISABLE", "1", 1);
+  Quirks disabled = pvrmine::detail::load_quirks();
+  check(!disabled.enabled, "m3.3 disable parsed");
+  check(!disabled.force_no_stencil && !disabled.force_depth_always,
+        "disable leaves new knobs inert");
+
+  unsetenv("PVRMINE_DISABLE");
+  unsetenv("PVRMINE_FORCE_NO_STENCIL");
+  unsetenv("PVRMINE_FORCE_DEPTH_ALWAYS");
+  unsetenv("PVRMINE_FORCE_OPAQUE");
+  unsetenv("PVRMINE_LOG_DESCRIPTORS");
+  unsetenv("PVRMINE_LOG_INDIRECT_ARGS");
+}
+
 std::vector<uint32_t> make_fragment_spirv(bool with_fetch, bool msaa_image = false) {
   std::vector<uint32_t> words = {0x07230203, 0x00010000, 0, 20, 0};
   auto ins = [&](uint16_t op, std::initializer_list<uint32_t> operands) {
@@ -502,6 +542,7 @@ int main() {
   test_hooks();
   test_m2_helpers();
   test_m3_2_helpers();
+  test_m3_3_quirks();
   if (g_failures) {
     std::fprintf(stderr, "%d test(s) failed\n", g_failures);
     return 1;

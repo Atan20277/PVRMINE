@@ -147,7 +147,8 @@ the last `begin` without an `end` identifies the failing submit.
  "shaderSwizzleSet":true,"shaderSwizzle":"bgra","shaderSwizzleAll":false,
  "maskExtensions":1,"dumpFrame":300,"dumpFrames":[300],"logViews":true,
  "logBindings":true,"forceCullNone":false,"forceWireframe":false,
- "forceOpaque":false,"forceFrontFace":0}
+ "forceOpaque":false,"forceFrontFace":0,"forceNoStencil":false,
+ "forceDepthAlways":false,"logDescriptors":false,"logIndirectArgs":true}
 {"cat":"quirk","event":"apply","quirk":"surface-format",
  "requested":"VK_FORMAT_R8G8B8A8_UNORM","hideOthers":true,
  "reportedBefore":2,"reportedAfter":2,"replacedUndefined":false}
@@ -178,6 +179,14 @@ the family that actually owns the present queue through
 `queue-submit-failed:<result>`, `fence-wait-failed:<result>` and
 `map-memory-failed:<result>`.
 
+M3.3 safety: when `vkWaitForFences` times out after submit, the fence,
+command pool, buffer and memory are **not** destroyed (the GPU may still be
+reading them) and all later dump triggers are skipped for the rest of the
+process with a `DUMP ... leaked ... further dumps disabled` warning. The
+submit no longer blocks the present thread indefinitely. `queueFamily` in
+the failure record is the family actually used for the command pool, not
+the unresolved present-queue lookup.
+
 ### `view` / `create` (M3.2)
 
 ```json
@@ -206,28 +215,77 @@ hypothesis. Disable with `PVRMINE_LOG_VIEWS=0`.
  "logicOp":false,"blendAttachments":[false],"colorWriteMasks":[15],
  "srcColorBlend":1,"dstColorBlend":0,"srcAlphaBlend":1,"dstAlphaBlend":0,
  "vertexBindings":1,"vertexAttributes":3,
- "vertexBindingInfo":[{"binding":0,"stride":32,"rate":0}],"subpass":0}
+ "vertexBindingInfo":[{"binding":0,"stride":32,"rate":0}],"subpass":0,
+ "patched":false,"renderPass":"0x...","dynamicRendering":true,
+ "renderingColorFormats":["VK_FORMAT_B8G8R8A8_UNORM"],
+ "renderingDepthFormat":"VK_FORMAT_D24_UNORM_S8_UINT",
+ "renderingStencilFormat":"VK_FORMAT_D24_UNORM_S8_UINT",
+ "stencilFrontFailOp":0,"stencilFrontPassOp":0,"stencilFrontDepthFailOp":0,
+ "stencilFrontCompareOp":7,"stencilFrontCompareMask":255,
+ "stencilFrontWriteMask":255,"stencilFrontReference":0,
+ "minDepthBounds":0.0,"maxDepthBounds":1.0,"sampleShading":false,
+ "colorBlendOp":0,"alphaBlendOp":0,
+ "vertexAttributeInfo":[{"location":0,"binding":0,
+   "format":"VK_FORMAT_R32G32B32_SFLOAT","offset":0}],
+ "dynamicStates":[0,1,2]}
 {"cat":"draw","event":"summary","pipeline":"0x00005555...","bindPoint":"GRAPHICS",
  "stages":{"vertex":"0x...","fragment":"0x..."},
  "draws":12,"indexedDraws":34,"vertices":1024,"indices":4096,"dispatches":0,
  "lastVertexCount":0,"lastIndexCount":120,"lastInstanceCount":1,
  "lastFirstInstance":0,"lastFirstVertex":0,"lastFirstIndex":0,
  "lastVertexOffset":0,"lastIndirectCount":0,"lastVertexBindings":2,
- "lastVertexFirstOffset":0,"lastIndexBound":true,"lastIndexOffset":0,
- "lastIndexType":0,"lastPushSize":128,"lastSets":["0x..."]}
+ "lastVertexFirstOffset":0,"lastVertexBuffer0":"0x...",
+ "lastIndexBound":true,"lastIndexOffset":0,
+ "lastIndexType":0,"lastPushSize":128,"lastSets":["0x..."],
+ "indirectArgsKnown":true,"lastIndirectIndexCount":3456,
+ "lastIndirectInstanceCount":1,"lastIndirectFirstIndex":0,
+ "lastIndirectVertexOffset":0,"lastIndirectFirstInstance":0,
+ "lastIndirectCountValue":1,"lastIndirectCountValueKnown":true}
+{"cat":"draw","event":"indirect-args","pipeline":"0x...","indexed":true,
+ "buffer":"0x...","offset":0,"drawCount":1,"stride":20,"maxDrawCount":1,
+ "hostVisible":true,"hostCoherent":true,"argsReadable":true,
+ "countValueKnown":true,"countValue":1,
+ "args":[{"indexCount":3456,"instanceCount":1,"firstIndex":0,
+   "vertexOffset":0,"firstInstance":0}]}
+{"cat":"descriptor","event":"update","set":"0x...","binding":0,
+ "arrayElement":0,"type":100,"imageView":"0x...",
+ "viewFormat":"VK_FORMAT_BC7_UNORM_SRGB","sampler":"0x0",
+ "imageLayout":5}
 ```
 
 `pipeline`/`create` records every pipeline with the SPIR-V hashes of its
 stages (looked up from the module registry) plus the inherited render
 state: primitive topology, polygon mode, cull mode, front face,
 depth/stencil test and compare, per-attachment blend enable/write mask,
-sample count and the vertex input bindings. `draw`/`summary` is flushed
-once per present with the per-pipeline draw/index/dispatch counters
-accumulated since the previous present, plus the last draw parameters
-(first vertex/index, vertex offset, indirect count), the bound
-vertex/index buffers and the push-constant size and descriptor sets. A
-pipeline whose create result is `FAILED` never draws — that is the first
-thing to check for a missing object.
+sample count and the vertex input bindings. M3.3 logs the **effective**
+create info after `PVRMINE_FORCE_*` patching (`patched:true`), plus the
+stencil front/back operations, depth bounds, dynamic-rendering attachment
+formats and the dynamic-state list, so an A/B run no longer reports the
+application's unpatched `cullMode`/blend values.
+
+`draw`/`summary` is flushed once per present with the per-pipeline
+draw/index/dispatch counters accumulated since the previous present, plus
+the last draw parameters (first vertex/index, vertex offset, indirect
+count), the bound vertex/index buffers and the push-constant size and
+descriptor sets. A pipeline whose create result is `FAILED` never draws —
+that is the first thing to check for a missing object.
+
+M3.3 also tracks `vkCmdBindVertexBuffers2`/`EXT` and
+`vkCmdDraw*IndirectCount`, so `lastVertexBindings` and
+`lastIndirectCount` are populated for modern DXVK code paths. When the
+indirect buffer lives in host-visible coherent memory, the arguments are
+read back and the first rows are attached (`indirectArgsKnown`,
+`lastIndirectIndexCount`, `lastIndirectInstanceCount`,
+`lastIndirectCountValue`). A zero `indexCount`/`instanceCount` or a zero
+`countValue` is direct evidence of an empty GPU-side draw. Unknown is
+logged as `indirectArgsKnown:false` rather than silently omitted.
+`draw`/`indirect-args` is emitted for the first four probes per pipeline;
+disable with `PVRMINE_LOG_INDIRECT_ARGS=0`.
+
+`descriptor`/`update` is emitted only with
+`PVRMINE_LOG_DESCRIPTORS=1` and records the sampled-image view format for
+each descriptor write, which is how a wrong/black/green texture binding
+becomes visible.
 
 ### `sampler` / `ycbcr-create` (M3)
 
@@ -273,6 +331,10 @@ Emitted only when a sampler is created with a
 | `PVRMINE_FORCE_WIREFRAME` | `0` | M3.2: force `VK_POLYGON_MODE_LINE`. |
 | `PVRMINE_FORCE_OPAQUE` | `0` | M3.2: disable blending. |
 | `PVRMINE_FORCE_FRONT_FACE` | unset | M3.2: `cw` or `ccw`. |
+| `PVRMINE_FORCE_NO_STENCIL` | `0` | M3.3: force `stencilTestEnable=false`. |
+| `PVRMINE_FORCE_DEPTH_ALWAYS` | `0` | M3.3: depth test on, compare `ALWAYS` (tests depth loss). |
+| `PVRMINE_LOG_DESCRIPTORS` | `0` | M3.3: log sampled-image descriptor writes (`descriptor/update`). |
+| `PVRMINE_LOG_INDIRECT_ARGS` | `1` | M3.3: read host-visible indirect args (`draw/indirect-args`). |
 
 ## Size expectations
 

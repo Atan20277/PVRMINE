@@ -76,10 +76,22 @@ struct Quirks {
   //   force_wireframe  - polygonMode LINE (tests "drawn but not shaded")
   //   force_opaque     - disable blending (tests transparent-pass loss)
   //   force_front_face - 0 keep, 1 clockwise, 2 counter-clockwise
+  //   force_no_stencil - stencilTestEnable=false (tests stencil masking)
+  //   force_depth_always - depthTest on + compare ALWAYS (tests depth loss)
   bool force_cull_none = false;
   bool force_wireframe = false;
   bool force_opaque = false;
   int force_front_face = 0;
+  bool force_no_stencil = false;
+  bool force_depth_always = false;
+
+  // M3.3 diagnostics (default off unless noted).
+  //   log_descriptors   - emit `descriptor/update` for sampled-image writes
+  //                       (texture format/view/layout of character draws).
+  //   log_indirect_args - read host-visible indirect buffers at draw time and
+  //                       attach indexCount/instanceCount to `draw/summary`.
+  bool log_descriptors = false;
+  bool log_indirect_args = true;
 };
 
 // Parsed once from PVRMINE_* environment variables.
@@ -248,6 +260,10 @@ inline Quirks load_quirks() {
   q.force_cull_none = env_flag_or("PVRMINE_FORCE_CULL_NONE", false);
   q.force_wireframe = env_flag_or("PVRMINE_FORCE_WIREFRAME", false);
   q.force_opaque = env_flag_or("PVRMINE_FORCE_OPAQUE", false);
+  q.force_no_stencil = env_flag_or("PVRMINE_FORCE_NO_STENCIL", false);
+  q.force_depth_always = env_flag_or("PVRMINE_FORCE_DEPTH_ALWAYS", false);
+  q.log_descriptors = env_flag_or("PVRMINE_LOG_DESCRIPTORS", false);
+  q.log_indirect_args = env_flag_or("PVRMINE_LOG_INDIRECT_ARGS", true);
   if (const char* face = std::getenv("PVRMINE_FORCE_FRONT_FACE")) {
     if (!std::strcmp(face, "cw")) {
       q.force_front_face = 1;

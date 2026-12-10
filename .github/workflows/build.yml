@@ -111,6 +111,9 @@ jobs:
           "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCreateInstance'
           "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vk_icdGetInstanceProcAddr'
           "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCmdPipelineBarrier2KHR'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCmdBindVertexBuffers2'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkCreateBuffer'
+          "$NM" -D --defined-only build-android/libvulkan_pvrmine.so | grep -q 'vkMapMemory'
 
       - name: Stage artifact
         run: |
@@ -126,7 +129,7 @@ jobs:
           cp docs/*.md "$STAGE/docs/"
           cp tests/shaders/minimal.frag.spvasm "$STAGE/docs/"
           printf 'version=%s\ncommit=%s\nbuilt=%s\nabi=arm64-v8a\n' \
-            "0.4.1-m3" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
+            "0.4.2-m3" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
           (cd "$STAGE" && sha256sum ./*.so scripts/* > SHA256SUMS.txt)
           chmod +x "$STAGE/scripts/install-proxy.sh" "$STAGE/scripts/uninstall-proxy.sh"
           tar -C dist -czf "dist/$PVRMINE_ARTIFACT.tar.gz" pvrmine-arm64-v8a
@@ -168,24 +171,29 @@ jobs:
           name: PVRMINE ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            M3.2: pipeline/draw diagnostics for PowerVR BXM-8-256.
+            M3.3: effective-state and indirect-argument diagnostics for
+            PowerVR BXM-8-256.
 
-            - Pipeline creation now logs render state: topology, polygon
-              mode, cull mode, front face, depth/stencil, per-attachment
-              blend and write masks, sample count and vertex inputs.
-            - Draw summaries now include first vertex/index, vertex offset,
-              indirect count and bound vertex/index buffers.
-            - New `view/create` events record image format and aspect
-              (`PLANE_1` for NV12 chroma), the direct evidence for the
-              green-background hypothesis.
-            - Frame dump tracks the queue family that actually owns the
-              present queue, logs every `VkResult`, and supports
-              `PVRMINE_DUMP_FRAMES=300,900,1500`.
-            - Default-off A/B levers: `PVRMINE_FORCE_CULL_NONE`,
-              `PVRMINE_FORCE_WIREFRAME`, `PVRMINE_FORCE_OPAQUE`,
-              `PVRMINE_FORCE_FRONT_FACE`.
+            - Pipeline creation logs the *effective* (patched) state after
+              `PVRMINE_FORCE_*`, with stencil operations, depth bounds,
+              dynamic-rendering attachment formats and vertex attributes.
+            - Hooks `vkCmdBindVertexBuffers2`/`EXT` and
+              `vkCmdDraw*IndirectCount` so vertex bindings and indirect
+              draws are no longer invisible.
+            - Reads host-visible indirect arguments safely (no remap of
+              DXVK's persistent mappings) and logs index/instance counts;
+              `indirectArgsKnown:false` is explicit evidence, not a guess.
+            - Tracks buffers/memory and can log sampled-image descriptor
+              view formats with `PVRMINE_LOG_DESCRIPTORS=1`.
+            - New default-off A/B levers: `PVRMINE_FORCE_NO_STENCIL`,
+              `PVRMINE_FORCE_DEPTH_ALWAYS`, alongside `FORCE_OPAQUE`,
+              `FORCE_CULL_NONE`, `FORCE_WIREFRAME`, `FORCE_FRONT_FACE`.
+            - Frame dump is safe on BXM: a fence timeout no longer frees
+              GPU-owned objects and disables further dumps; the pool is
+              created on the swapchain's queue family and submitted on a
+              matching queue.
             - Still logs pipeline FAILED results, per-pipeline draw
-              counters, descriptor sets/push constants and YCbCr samplers.
+              counters and YCbCr samplers.
             - Carries M1/M2 levers; `PVRMINE_DISABLE=1` stays inert.
 
             Artifacts are arm64-v8a, built with NDK r27c, 16 KB page aligned.

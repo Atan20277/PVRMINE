@@ -11,8 +11,9 @@ for, answers the question *"is this `VkFormat`, SPIR-V capability or barrier
 actually supported on this PowerVR driver?"*, and in M1 corrects the capability
 lies that are provably wrong (plus an opt-in present-mode switch).
 
-Status: **M3.2** (pipeline/draw instrumentation, hardened frame dump,
-render-state fallbacks; on top of M1 capability clamps and M2 colour knobs).
+Status: **M3.3** (effective-state and indirect-argument diagnostics, safe
+frame dump, depth/stencil fallbacks; on top of M1 capability clamps and M2
+colour knobs).
 
 Download: [releases](https://github.com/Atan20277/PVRMINE/releases)
 — `pvrmine-arm64-v8a.zip` / `.tar.gz`, arm64-v8a, 16 KB page aligned.
@@ -62,6 +63,11 @@ Hooks in M1 (M0 recorder plus capability shaping):
   vertex inputs), draw offsets and vertex/index buffer bindings,
   `vkCreateImageView` plane/aspect logging, queue-family tracking for the
   frame dump, and default-off `PVRMINE_FORCE_*` render-state fallbacks
+- M3.3: effective (patched) pipeline-state logging, `vkCmdBindVertexBuffers2`
+  and `vkCmdDraw*IndirectCount` hooks, host-visible indirect-argument
+  readback, buffer/memory/map tracking, optional descriptor texture-format
+  logging, `PVRMINE_FORCE_NO_STENCIL` / `PVRMINE_FORCE_DEPTH_ALWAYS`, and a
+  dump path that never frees GPU-owned objects after a fence timeout
 
 At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
 physical device: name, driver, limits, features (1.0 through 1.3), extensions,
@@ -178,6 +184,10 @@ See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
 | `PVRMINE_FORCE_WIREFRAME` | `0` | M3.2: force `VK_POLYGON_MODE_LINE` (tests unshaded geometry). |
 | `PVRMINE_FORCE_OPAQUE` | `0` | M3.2: disable blending (tests transparent-pass loss). |
 | `PVRMINE_FORCE_FRONT_FACE` | unset | M3.2: `cw` or `ccw` front-face override. |
+| `PVRMINE_FORCE_NO_STENCIL` | `0` | M3.3: force `stencilTestEnable=false` (tests stencil masking). |
+| `PVRMINE_FORCE_DEPTH_ALWAYS` | `0` | M3.3: depth test on, compare `ALWAYS` (tests depth loss). |
+| `PVRMINE_LOG_DESCRIPTORS` | `0` | M3.3: log sampled-image descriptor writes with view format. |
+| `PVRMINE_LOG_INDIRECT_ARGS` | `1` | M3.3: read host-visible indirect args and log `draw/indirect-args`. |
 
 ---
 
