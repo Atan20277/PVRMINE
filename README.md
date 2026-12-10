@@ -11,8 +11,8 @@ for, answers the question *"is this `VkFormat`, SPIR-V capability or barrier
 actually supported on this PowerVR driver?"*, and in M1 corrects the capability
 lies that are provably wrong (plus an opt-in present-mode switch).
 
-Status: **M1** (capability clamps, synthetic `VK_EXT_memory_budget`, optional
-BDA mask and present-mode override).
+Status: **M3.2** (pipeline/draw instrumentation, hardened frame dump,
+render-state fallbacks; on top of M1 capability clamps and M2 colour knobs).
 
 Download: [releases](https://github.com/Atan20277/PVRMINE/releases)
 — `pvrmine-arm64-v8a.zip` / `.tar.gz`, arm64-v8a, 16 KB page aligned.
@@ -58,6 +58,10 @@ Hooks in M1 (M0 recorder plus capability shaping):
 - `vkCreateShaderModule` M2 output swizzle, `vkDestroySwapchainKHR` bookkeeping
 - M3: pipeline creation (stage shader hashes), draw/dispatch aggregation,
   descriptor-set/push-constant tracking, YCbCr sampler logging
+- M3.2: pipeline render state (topology, cull, depth/stencil, blend,
+  vertex inputs), draw offsets and vertex/index buffer bindings,
+  `vkCreateImageView` plane/aspect logging, queue-family tracking for the
+  frame dump, and default-off `PVRMINE_FORCE_*` render-state fallbacks
 
 At `vkCreateDevice` the layer/proxy immediately writes a **baseline** for the
 physical device: name, driver, limits, features (1.0 through 1.3), extensions,
@@ -163,10 +167,17 @@ See [docs/INSTALL-PROXY.md](docs/INSTALL-PROXY.md) and
 | `PVRMINE_SWIZZLE_ALL` | `0` | M2: patch every vec4 location-0 fragment output, not just the present shader. |
 | `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide (e.g. `VK_KHR_synchronization2`). |
 | `PVRMINE_DUMP_FRAME` | `0` | M2: dump this 1-based presented frame to `<logdir>/frame-N.ppm`. |
+| `PVRMINE_DUMP_FRAMES` | unset | M3.2: comma-separated frame list, e.g. `300,1200,2400` (overrides `DUMP_FRAME`). |
 | `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` to the swapchain when dumping is enabled. |
-| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes. |
+| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes and render state. |
 | `PVRMINE_LOG_DRAWS` | `1` | M3: per-pipeline draw summary on present. |
+| `PVRMINE_LOG_VIEWS` | `1` | M3.2: log `vkCreateImageView` format/aspect (NV12 plane diagnosis). |
+| `PVRMINE_LOG_BINDINGS` | `1` | M3.2: track vertex/index buffer bindings for draw summaries. |
 | `PVRMINE_MASK_FEATURES` | unset | M3: hide named feature bits, e.g. `shaderDrawParameters,shaderClipDistance`. |
+| `PVRMINE_FORCE_CULL_NONE` | `0` | M3.2: force `VK_CULL_MODE_NONE` (tests winding/culling loss). |
+| `PVRMINE_FORCE_WIREFRAME` | `0` | M3.2: force `VK_POLYGON_MODE_LINE` (tests unshaded geometry). |
+| `PVRMINE_FORCE_OPAQUE` | `0` | M3.2: disable blending (tests transparent-pass loss). |
+| `PVRMINE_FORCE_FRONT_FACE` | unset | M3.2: `cw` or `ccw` front-face override. |
 
 ---
 

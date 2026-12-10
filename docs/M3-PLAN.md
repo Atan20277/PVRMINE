@@ -227,3 +227,74 @@ with `FAILED` creates, pipelines with stage hashes matching the large
 skinning vertex shaders (`0xa1ff01491d4edd87` etc.) and whether their
 draw summaries are zero in gameplay frames, and any `sampler/ycbcr-create`
 events at all.
+
+### On-device result for v0.4.0-m3 (log 5488)
+
+The 0.4.0-m3 run (`pvrmine-5488.jsonl`, 45.8 s, 301 presents, 14,281
+events) confirmed the instrumentation works but only captured the warning
+screen:
+
+- 75 pipelines created, **0 FAILED**.
+- 44 graphics/compute pipelines drew; 31 never drew (mostly compute, plus
+  one graphics pipeline with vertex `0x8b930f7ac2a8abf1` / geometry
+  `0x4d1cfd8b29894cec` / fragment `0xdad77e84b032a860`).
+- No gameplay and no character draw: the run never left the warning
+  screen. The main present path is `0xea55cd9c88b74e4e` with present blit
+  fragment `0x06338e06016127a6`.
+- 48 NV12 images (`G8_B8R8_2PLANE_420_UNORM`, `MUTABLE_FORMAT` +
+  `EXTENDED_USAGE`, 2560x1440 / 1920x1088 / 1920x1080) appear between
+  24.8 s and 40.4 s — the warning-screen video background.
+- **No `sampler/ycbcr-create` events at all**, which removes the YCbCr
+  conversion-sampler hypothesis completely.
+- The frame-300 dump failed with `command-setup-submit-or-map-failed`
+  and there is no `frame-300.ppm`; the log ends about one submit later,
+  so the dump path is treated as suspect.
+
+### M3.2 implemented in v0.4.1-m3
+
+Goal: make the next run answer the three open questions without another
+code round — *which pipeline or draw lost the character*, *does the green
+already exist in the presented buffer*, and *is the missing object a
+culling/blend/vertex-input problem*.
+
+- **Dump hardening.** The dump now tracks the queue family that actually
+  owns the present queue (`vkGetDeviceQueue` / `vkGetDeviceQueue2`), falling
+  back to the enabled `VkDeviceCreateInfo` families before asking the
+  physical device. Every setup step logs its real `VkResult`, plus a
+  `DUMP ... begin family=...` line. `PVRMINE_DUMP_FRAMES=300,900,1500`
+  captures several moments in one run.
+- **Pipeline render state.** `pipeline/create` now includes topology,
+  primitive restart, polygon mode, cull mode, front face, depth clamp,
+  rasterizer discard, sample count, alpha-to-coverage/alpha-to-one,
+  depth test/write/compare, stencil and depth-bounds, color attachment
+  count, per-attachment blend enable and color write mask, first
+  attachment blend factors, vertex binding count/stride/input rate and
+  attribute count, and subpass.
+- **Draw inputs.** `draw/summary` now includes `firstVertex`,
+  `firstIndex`, `vertexOffset`, indirect count, bound vertex buffer count
+  and first offset, index buffer bound flag/offset/type.
+- **Image views.** `view/create` records image format (from the
+  `vkCreateImage` registry), view format, type, aspect (`PLANE_1` for NV12
+  chroma), mip/layer range and component mapping. This is the direct
+  evidence for the green hypothesis.
+- **Default-off A/B fallbacks** applied at `vkCreateGraphicsPipelines`:
+  - `PVRMINE_FORCE_CULL_NONE=1` — draw both faces.
+  - `PVRMINE_FORCE_WIREFRAME=1` — `VK_POLYGON_MODE_LINE`.
+  - `PVRMINE_FORCE_OPAQUE=1` — disable blending.
+  - `PVRMINE_FORCE_FRONT_FACE=cw|ccw` — flip winding.
+
+Recommended next runs:
+
+```sh
+# Baseline: skip the warning screen, capture warning + gameplay frames.
+PVRMINE_DUMP_FRAMES=300,900,1500 ./run-game
+
+# A/B: culling or winding loss.
+PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_CULL_NONE=1 ./run-game
+
+# A/B: transparent-pass loss.
+PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_OPAQUE=1 ./run-game
+```
+
+Do not export `PVRMINE_MASK_EXT` in these runs; the 5488 log still had
+`VK_KHR_sampler_ycbcr_conversion` masked even though it changes nothing.

@@ -126,7 +126,7 @@ jobs:
           cp docs/*.md "$STAGE/docs/"
           cp tests/shaders/minimal.frag.spvasm "$STAGE/docs/"
           printf 'version=%s\ncommit=%s\nbuilt=%s\nabi=arm64-v8a\n' \
-            "0.4.0-m3" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
+            "0.4.1-m3" "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$STAGE/VERSION.txt"
           (cd "$STAGE" && sha256sum ./*.so scripts/* > SHA256SUMS.txt)
           chmod +x "$STAGE/scripts/install-proxy.sh" "$STAGE/scripts/uninstall-proxy.sh"
           tar -C dist -czf "dist/$PVRMINE_ARTIFACT.tar.gz" pvrmine-arm64-v8a
@@ -168,24 +168,29 @@ jobs:
           name: PVRMINE ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            M3: pipeline/draw instrumentation for PowerVR BXM-8-256.
+            M3.2: pipeline/draw diagnostics for PowerVR BXM-8-256.
 
-            - Logs pipeline creation with per-stage SPIR-V hashes and result
-              codes (a FAILED pipeline that never draws is now visible).
-            - Aggregates draws/dispatches per pipeline (vertices, indices,
-              last draw parameters, descriptor sets, push-constant size),
-              flushed as `draw/summary` on every present.
-            - Logs YCbCr sampler creation when present.
-            - New fallback lever `PVRMINE_MASK_FEATURES` hides named feature
-              bits to force DXVK shader-variant fallbacks.
-            - Frame dump fixes: global present counter, swapchain registry
-              no longer cleared on device destroy, lazy registration.
-            - Carries M2 colour knobs and the tightened swizzle signature;
-              `PVRMINE_DISABLE=1` stays inert.
+            - Pipeline creation now logs render state: topology, polygon
+              mode, cull mode, front face, depth/stencil, per-attachment
+              blend and write masks, sample count and vertex inputs.
+            - Draw summaries now include first vertex/index, vertex offset,
+              indirect count and bound vertex/index buffers.
+            - New `view/create` events record image format and aspect
+              (`PLANE_1` for NV12 chroma), the direct evidence for the
+              green-background hypothesis.
+            - Frame dump tracks the queue family that actually owns the
+              present queue, logs every `VkResult`, and supports
+              `PVRMINE_DUMP_FRAMES=300,900,1500`.
+            - Default-off A/B levers: `PVRMINE_FORCE_CULL_NONE`,
+              `PVRMINE_FORCE_WIREFRAME`, `PVRMINE_FORCE_OPAQUE`,
+              `PVRMINE_FORCE_FRONT_FACE`.
+            - Still logs pipeline FAILED results, per-pipeline draw
+              counters, descriptor sets/push constants and YCbCr samplers.
+            - Carries M1/M2 levers; `PVRMINE_DISABLE=1` stays inert.
 
             Artifacts are arm64-v8a, built with NDK r27c, 16 KB page aligned.
-            See `docs/INSTALL-PROXY.md`, `docs/M2-COLOR.md` and
-            `docs/M3-PLAN.md`.
+            See `docs/INSTALL-PROXY.md`, `docs/M3-PLAN.md` and
+            `docs/LOG-FORMAT.md`.
           files: |
             release/pvrmine-arm64-v8a.zip
             release/pvrmine-arm64-v8a.tar.gz

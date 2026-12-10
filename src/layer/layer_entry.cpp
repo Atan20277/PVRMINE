@@ -72,6 +72,12 @@ VKAPI_ATTR void VKAPI_CALL layer_CmdDispatch(VkCommandBuffer, uint32_t, uint32_t
 VKAPI_ATTR void VKAPI_CALL layer_CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*);
 VKAPI_ATTR void VKAPI_CALL layer_CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t, const void*);
 VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSampler(VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler*);
+VKAPI_ATTR void VKAPI_CALL layer_GetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue*);
+VKAPI_ATTR void VKAPI_CALL layer_GetDeviceQueue2(VkDevice, const VkDeviceQueueInfo2*, VkQueue*);
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView*);
+VKAPI_ATTR void VKAPI_CALL layer_DestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*, const VkDeviceSize*);
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindIndexBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkIndexType);
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL layer_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 
@@ -162,6 +168,13 @@ const NameEntry kDeviceEntries[] = {
      reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindDescriptorSets)},
     {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdPushConstants)},
     {"vkCreateSampler", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateSampler)},
+    {"vkGetDeviceQueue", reinterpret_cast<PFN_vkVoidFunction>(layer_GetDeviceQueue)},
+    {"vkGetDeviceQueue2", reinterpret_cast<PFN_vkVoidFunction>(layer_GetDeviceQueue2)},
+    {"vkCreateImageView", reinterpret_cast<PFN_vkVoidFunction>(layer_CreateImageView)},
+    {"vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(layer_DestroyImageView)},
+    {"vkCmdBindVertexBuffers",
+     reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindVertexBuffers)},
+    {"vkCmdBindIndexBuffer", reinterpret_cast<PFN_vkVoidFunction>(layer_CmdBindIndexBuffer)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(layer_FreeMemory)},
 };
@@ -436,6 +449,7 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   ctx->proxy = false;
   ctx->gdpa = next_gdpa;
   build_device_dispatch(*ctx);
+  note_device_queues(ctx, create_info);
   register_device(ctx);
   on_device_created(ctx);
   return VK_SUCCESS;
@@ -639,6 +653,42 @@ VKAPI_ATTR VkResult VKAPI_CALL layer_CreateSampler(VkDevice device,
   DeviceCtx* ctx = device_for(device);
   if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
   return hook_create_sampler(ctx, ci, allocator, sampler);
+}
+VKAPI_ATTR void VKAPI_CALL layer_GetDeviceQueue(VkDevice device, uint32_t family_index,
+                                                uint32_t queue_index, VkQueue* queue) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_get_device_queue(ctx, family_index, queue_index, queue);
+}
+VKAPI_ATTR void VKAPI_CALL layer_GetDeviceQueue2(VkDevice device,
+                                                 const VkDeviceQueueInfo2* info,
+                                                 VkQueue* queue) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_get_device_queue2(ctx, info, queue);
+}
+VKAPI_ATTR VkResult VKAPI_CALL layer_CreateImageView(VkDevice device,
+                                                     const VkImageViewCreateInfo* ci,
+                                                     const VkAllocationCallbacks* allocator,
+                                                     VkImageView* view) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_image_view(ctx, ci, allocator, view);
+}
+VKAPI_ATTR void VKAPI_CALL layer_DestroyImageView(VkDevice device, VkImageView view,
+                                                  const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_image_view(ctx, view, allocator);
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindVertexBuffers(VkCommandBuffer cmd, uint32_t first_binding,
+                                                      uint32_t binding_count,
+                                                      const VkBuffer* buffers,
+                                                      const VkDeviceSize* offsets) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_bind_vertex_buffers(ctx, cmd, first_binding, binding_count, buffers, offsets);
+}
+VKAPI_ATTR void VKAPI_CALL layer_CmdBindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer,
+                                                    VkDeviceSize offset, VkIndexType index_type) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_bind_index_buffer(ctx, cmd, buffer, offset, index_type);
 }
 VKAPI_ATTR VkResult VKAPI_CALL layer_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,

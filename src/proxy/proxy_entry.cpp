@@ -58,6 +58,12 @@ VKAPI_ATTR void VKAPI_CALL proxy_CmdDispatch(VkCommandBuffer, uint32_t, uint32_t
 VKAPI_ATTR void VKAPI_CALL proxy_CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*);
 VKAPI_ATTR void VKAPI_CALL proxy_CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t, const void*);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSampler(VkDevice, const VkSamplerCreateInfo*, const VkAllocationCallbacks*, VkSampler*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue*);
+VKAPI_ATTR void VKAPI_CALL proxy_GetDeviceQueue2(VkDevice, const VkDeviceQueueInfo2*, VkQueue*);
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateImageView(VkDevice, const VkImageViewCreateInfo*, const VkAllocationCallbacks*, VkImageView*);
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyImageView(VkDevice, VkImageView, const VkAllocationCallbacks*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindVertexBuffers(VkCommandBuffer, uint32_t, uint32_t, const VkBuffer*, const VkDeviceSize*);
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindIndexBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkIndexType);
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory*);
 VKAPI_ATTR void VKAPI_CALL proxy_FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*);
 VKAPI_ATTR void VKAPI_CALL proxy_GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties*);
@@ -140,6 +146,14 @@ const Entry kDeviceEntries[] = {
      reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdBindDescriptorSets)},
     {"vkCmdPushConstants", reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdPushConstants)},
     {"vkCreateSampler", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateSampler)},
+    {"vkGetDeviceQueue", reinterpret_cast<PFN_vkVoidFunction>(proxy_GetDeviceQueue)},
+    {"vkGetDeviceQueue2", reinterpret_cast<PFN_vkVoidFunction>(proxy_GetDeviceQueue2)},
+    {"vkCreateImageView", reinterpret_cast<PFN_vkVoidFunction>(proxy_CreateImageView)},
+    {"vkDestroyImageView", reinterpret_cast<PFN_vkVoidFunction>(proxy_DestroyImageView)},
+    {"vkCmdBindVertexBuffers",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdBindVertexBuffers)},
+    {"vkCmdBindIndexBuffer",
+     reinterpret_cast<PFN_vkVoidFunction>(proxy_CmdBindIndexBuffer)},
     {"vkAllocateMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_AllocateMemory)},
     {"vkFreeMemory", reinterpret_cast<PFN_vkVoidFunction>(proxy_FreeMemory)},
 };
@@ -303,6 +317,7 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(
   ctx->icd = inst->icd;
   ctx->gdpa = inst->down.gdpa;
   build_device_dispatch(*ctx);
+  note_device_queues(ctx, create_info);
   register_device(ctx);
   on_device_created(ctx);
   return VK_SUCCESS;
@@ -594,6 +609,42 @@ VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateSampler(VkDevice device,
   if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
   return hook_create_sampler(ctx, ci, allocator, sampler);
 }
+VKAPI_ATTR void VKAPI_CALL proxy_GetDeviceQueue(VkDevice device, uint32_t family_index,
+                                                uint32_t queue_index, VkQueue* queue) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_get_device_queue(ctx, family_index, queue_index, queue);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_GetDeviceQueue2(VkDevice device,
+                                                 const VkDeviceQueueInfo2* info,
+                                                 VkQueue* queue) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_get_device_queue2(ctx, info, queue);
+}
+VKAPI_ATTR VkResult VKAPI_CALL proxy_CreateImageView(VkDevice device,
+                                                     const VkImageViewCreateInfo* ci,
+                                                     const VkAllocationCallbacks* allocator,
+                                                     VkImageView* view) {
+  DeviceCtx* ctx = device_for(device);
+  if (!ctx) return VK_ERROR_INITIALIZATION_FAILED;
+  return hook_create_image_view(ctx, ci, allocator, view);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_DestroyImageView(VkDevice device, VkImageView view,
+                                                  const VkAllocationCallbacks* allocator) {
+  DeviceCtx* ctx = device_for(device);
+  if (ctx) hook_destroy_image_view(ctx, view, allocator);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindVertexBuffers(VkCommandBuffer cmd, uint32_t first_binding,
+                                                      uint32_t binding_count,
+                                                      const VkBuffer* buffers,
+                                                      const VkDeviceSize* offsets) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_bind_vertex_buffers(ctx, cmd, first_binding, binding_count, buffers, offsets);
+}
+VKAPI_ATTR void VKAPI_CALL proxy_CmdBindIndexBuffer(VkCommandBuffer cmd, VkBuffer buffer,
+                                                    VkDeviceSize offset, VkIndexType index_type) {
+  DeviceCtx* ctx = first_device();
+  if (ctx) hook_cmd_bind_index_buffer(ctx, cmd, buffer, offset, index_type);
+}
 VKAPI_ATTR VkResult VKAPI_CALL proxy_AllocateMemory(VkDevice device,
                                                     const VkMemoryAllocateInfo* ci,
                                                     const VkAllocationCallbacks* allocator,
@@ -720,6 +771,37 @@ PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateSampler(VkDevice device,
                                                              const VkAllocationCallbacks* allocator,
                                                              VkSampler* sampler) {
   return proxy_CreateSampler(device, ci, allocator, sampler);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue(VkDevice device, uint32_t family_index,
+                                                           uint32_t queue_index, VkQueue* queue) {
+  proxy_GetDeviceQueue(device, family_index, queue_index, queue);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkGetDeviceQueue2(VkDevice device,
+                                                            const VkDeviceQueueInfo2* info,
+                                                            VkQueue* queue) {
+  proxy_GetDeviceQueue2(device, info, queue);
+}
+PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(
+    VkDevice device, const VkImageViewCreateInfo* ci, const VkAllocationCallbacks* allocator,
+    VkImageView* view) {
+  return proxy_CreateImageView(device, ci, allocator, view);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkDestroyImageView(
+    VkDevice device, VkImageView view, const VkAllocationCallbacks* allocator) {
+  proxy_DestroyImageView(device, view, allocator);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdBindVertexBuffers(VkCommandBuffer cmd,
+                                                                 uint32_t first_binding,
+                                                                 uint32_t binding_count,
+                                                                 const VkBuffer* buffers,
+                                                                 const VkDeviceSize* offsets) {
+  proxy_CmdBindVertexBuffers(cmd, first_binding, binding_count, buffers, offsets);
+}
+PVRMINE_EXPORT VKAPI_ATTR void VKAPI_CALL vkCmdBindIndexBuffer(VkCommandBuffer cmd,
+                                                               VkBuffer buffer,
+                                                               VkDeviceSize offset,
+                                                               VkIndexType index_type) {
+  proxy_CmdBindIndexBuffer(cmd, buffer, offset, index_type);
 }
 PVRMINE_EXPORT VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit(VkQueue queue, uint32_t count,
                                                             const VkSubmitInfo* submits,

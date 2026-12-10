@@ -287,4 +287,32 @@ bool is_feature_masked(const Quirks& q, const char* name) {
   return false;
 }
 
+bool parse_u32_list(const char* text, std::vector<uint32_t>* out) {
+  if (!out) return false;
+  out->clear();
+  if (!text) return false;
+  const char* p = text;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == ',') ++p;
+    if (!*p) break;
+    char* end = nullptr;
+    const unsigned long value = std::strtoul(p, &end, 10);
+    if (end == p) break;
+    if (value > 0 && value <= 0xfffffffful) out->push_back(static_cast<uint32_t>(value));
+    p = end;
+  }
+  return !out->empty();
+}
+
+bool should_dump_frame(const Quirks& q, uint64_t present_index) {
+  if (!q.enabled) return false;
+  if (!q.dump_frames.empty()) {
+    for (uint32_t frame : q.dump_frames) {
+      if (frame == present_index) return true;
+    }
+    return false;
+  }
+  return q.dump_frame != 0 && q.dump_frame == present_index;
+}
+
 }  // namespace pvrmine

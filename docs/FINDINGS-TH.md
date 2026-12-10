@@ -233,3 +233,53 @@ M3.1 ที่ลงมือแล้ว (v0.4.0-m3):
 
 รอบหน้าให้ส่ง log ชุดนี้กลับมา แล้วจะชี้ได้ว่าตัวละครตายที่ pipeline FAILED,
 draw เป็นศูนย์, หรือ vertex พังจาก skinning ครับ
+
+---
+
+# อัปเดต M3.2 — log 5488 (0.4.0-m3) และ v0.4.1-m3
+
+ผลจาก log `pvrmine-5488.jsonl` (45.8 วินาที, 301 present, 14,281 events):
+
+- สร้าง pipeline 75 ตัว, **ไม่มีตัวไหน FAILED** — สมมติฐาน pipeline พังตกไป
+- 44 pipeline มี draw จริง, 31 ตัวไม่เคยวาด (ส่วนใหญ่เป็น compute และมี
+  graphics 1 ตัว: vertex `0x8b930f7ac2a8abf1`, geometry
+  `0x4d1cfd8b29894cec`, fragment `0xdad77e84b032a860`)
+- รอบนี้จับได้แค่หน้าคำเตือน ยังไม่เข้า gameplay จึงยังไม่เห็น draw ของ
+  ตัวละคร; present หลักคือ `0xea55cd9c88b74e4e` + present blit fragment
+  `0x06338e06016127a6`
+- รูป NV12 (`G8_B8R8_2PLANE_420_UNORM`, `MUTABLE_FORMAT` +
+  `EXTENDED_USAGE`, 2560x1440 / 1920x1088 / 1920x1080) 48 รูป โผล่ช่วง
+  24.8–40.4 วินาที ตรงกับวิดีโอพื้นหลังหน้าคำเตือน
+- **ไม่มี `sampler/ycbcr-create` เลย** → ตัดสมมติฐาน YCbCr conversion
+  sampler ออกได้สนิท (DXVK sample แยก plane เอง)
+- dump frame 300 ล้มเหลวด้วย `command-setup-submit-or-map-failed` และไม่มี
+  ไฟล์ `frame-300.ppm`; log จบราวหนึ่ง submit หลัง dump จึงถือว่าเส้นทาง
+  dump ยังน่าสงสัย
+
+v0.4.1-m3 (M3.2) ที่ลงมือแล้ว:
+
+- **dump แข็งแรงขึ้น**: ตาม queue family ที่เป็นเจ้าของ present queue จริง
+  ผ่าน `vkGetDeviceQueue`/`vkGetDeviceQueue2`, log `VkResult` ของทุกขั้น,
+  และรับ `PVRMINE_DUMP_FRAMES=300,900,1500` เพื่อจับหลายช่วงในรอบเดียว
+- **pipeline/create** มีสถานะครบ: topology, polygon/cull/front-face,
+  depth/stencil, blend ต่อ attachment, color write mask, sample count,
+  vertex binding/attribute
+- **draw/summary** มี firstVertex/firstIndex/vertexOffset, indirect count,
+  vertex/index buffer ที่ bind อยู่ และ index type
+- **view/create** บอก image format + view aspect (`PLANE_1` = chroma ของ
+  NV12) พร้อม component mapping — เป็นหลักฐานตรงว่าสีเขียวมาจากบัฟเฟอร์
+  หรือเกิดตอน present
+- **สวิตช์ A/B ปิดโดยค่าเริ่มต้น**: `PVRMINE_FORCE_CULL_NONE`,
+  `PVRMINE_FORCE_WIREFRAME`, `PVRMINE_FORCE_OPAQUE`,
+  `PVRMINE_FORCE_FRONT_FACE=cw|ccw`
+
+รอบหน้าที่ขอ:
+
+```sh
+PVRMINE_DUMP_FRAMES=300,900,1500 ./run-game
+PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_CULL_NONE=1 ./run-game
+PVRMINE_DUMP_FRAMES=900 PVRMINE_FORCE_OPAQUE=1 ./run-game
+```
+
+อย่า export `PVRMINE_MASK_EXT` ในรอบนี้ เพราะ log 5488 ยัง mask
+`VK_KHR_sampler_ycbcr_conversion` อยู่ทั้งที่ไม่ได้ช่วยอะไร

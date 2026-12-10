@@ -19,7 +19,7 @@ human summary; JSONL is the source of truth for `tools/analyze.py`.
 |---|---|---|
 | `ts` | number | Unix milliseconds. |
 | `pid`, `tid` | number | Process/thread id. |
-| `cat` | string | `meta`, `baseline`, `image`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`, `quirk`, `pipeline`, `draw`, `sampler`, `dump`. |
+| `cat` | string | `meta`, `baseline`, `image`, `view`, `shader`, `barrier`, `submit`, `present`, `swapchain`, `memory`, `quirk`, `pipeline`, `draw`, `sampler`, `dump`. |
 | `event` | string | Event name inside the category. |
 
 ## Events
@@ -145,7 +145,9 @@ the last `begin` without an `end` identifies the failing submit.
 {"cat":"quirk","event":"config","surfaceFormatSet":true,
  "surfaceFormat":"VK_FORMAT_R8G8B8A8_UNORM","surfaceFormatHide":true,
  "shaderSwizzleSet":true,"shaderSwizzle":"bgra","shaderSwizzleAll":false,
- "maskExtensions":1,"dumpFrame":300}
+ "maskExtensions":1,"dumpFrame":300,"dumpFrames":[300],"logViews":true,
+ "logBindings":true,"forceCullNone":false,"forceWireframe":false,
+ "forceOpaque":false,"forceFrontFace":0}
 {"cat":"quirk","event":"apply","quirk":"surface-format",
  "requested":"VK_FORMAT_R8G8B8A8_UNORM","hideOthers":true,
  "reportedBefore":2,"reportedAfter":2,"replacedUndefined":false}
@@ -161,32 +163,71 @@ the last `begin` without an `end` identifies the failing submit.
 
 `dump`/`failed` is emitted on every failure branch of the frame dump
 (registration, format, usage, memory type, command setup), so a broken
-dump is diagnosable from the JSONL alone. `reason` values include
-`swapchain-not-registered`, `unsupported-format:<fmt>`,
-`missing-transfer-src-usage`, `no-host-visible-coherent-memory-type`
-and `command-setup-submit-or-map-failed`.
+dump is diagnosable from the JSONL alone. The queue family used by the
+dump is logged in both `begin` and success/failure records; M3.2 tracks
+the family that actually owns the present queue through
+`vkGetDeviceQueue`/`vkGetDeviceQueue2` instead of guessing.
+`reason` values include `swapchain-not-registered`,
+`unsupported-format:<fmt>`, `missing-transfer-src-usage`,
+`image-index-out-of-range`, `zero-extent`, `device-functions-unavailable`,
+`queue-wait-idle-failed`, `create-buffer-failed`,
+`no-host-visible-coherent-memory-type`, `allocate-memory-failed`,
+`create-command-pool-failed:<result>:family<n>`,
+`allocate-command-buffer-failed:<result>`, `create-fence-failed:<result>`,
+`begin-command-buffer-failed:<result>`, `end-command-buffer-failed:<result>`,
+`queue-submit-failed:<result>`, `fence-wait-failed:<result>` and
+`map-memory-failed:<result>`.
+
+### `view` / `create` (M3.2)
+
+```json
+{"cat":"view","event":"create","image":"0x00000000...",
+ "imageFormat":"VK_FORMAT_G8_B8R8_2PLANE_420_UNORM",
+ "viewFormat":"VK_FORMAT_G8_B8R8_2PLANE_420_UNORM",
+ "viewType":1,"aspect":["PLANE_0"],"baseMip":0,"levelCount":1,
+ "baseLayer":0,"layerCount":1,"components":[0,0,0,0],
+ "result":"SUCCESS"}
+```
+
+`imageFormat` comes from the `vkCreateImage` registry. A video plane view
+shows `aspect:["PLANE_1"]`; this is the direct evidence for the NV12 green
+hypothesis. Disable with `PVRMINE_LOG_VIEWS=0`.
 
 ### `pipeline` / `create` and `draw` / `summary` (M3)
 
 ```json
 {"cat":"pipeline","event":"create","pipeline":"0x00005555...",
  "bindPoint":"GRAPHICS","stages":{"vertex":"0x...","fragment":"0x..."},
- "result":"SUCCESS"}
+ "result":"SUCCESS","topology":3,"primitiveRestart":false,
+ "polygonMode":0,"cullMode":2,"frontFace":1,"depthClamp":false,
+ "rasterizerDiscard":false,"samples":1,"alphaToCoverage":false,
+ "alphaToOne":false,"depthTest":true,"depthWrite":true,"depthCompareOp":3,
+ "stencilTest":false,"depthBoundsTest":false,"colorAttachments":1,
+ "logicOp":false,"blendAttachments":[false],"colorWriteMasks":[15],
+ "srcColorBlend":1,"dstColorBlend":0,"srcAlphaBlend":1,"dstAlphaBlend":0,
+ "vertexBindings":1,"vertexAttributes":3,
+ "vertexBindingInfo":[{"binding":0,"stride":32,"rate":0}],"subpass":0}
 {"cat":"draw","event":"summary","pipeline":"0x00005555...","bindPoint":"GRAPHICS",
  "stages":{"vertex":"0x...","fragment":"0x..."},
  "draws":12,"indexedDraws":34,"vertices":1024,"indices":4096,"dispatches":0,
  "lastVertexCount":0,"lastIndexCount":120,"lastInstanceCount":1,
- "lastFirstInstance":0,"lastPushSize":128,
- "lastSets":["0x..."]}
+ "lastFirstInstance":0,"lastFirstVertex":0,"lastFirstIndex":0,
+ "lastVertexOffset":0,"lastIndirectCount":0,"lastVertexBindings":2,
+ "lastVertexFirstOffset":0,"lastIndexBound":true,"lastIndexOffset":0,
+ "lastIndexType":0,"lastPushSize":128,"lastSets":["0x..."]}
 ```
 
 `pipeline`/`create` records every pipeline with the SPIR-V hashes of its
-stages (looked up from the module registry). `draw`/`summary` is flushed
+stages (looked up from the module registry) plus the inherited render
+state: primitive topology, polygon mode, cull mode, front face,
+depth/stencil test and compare, per-attachment blend enable/write mask,
+sample count and the vertex input bindings. `draw`/`summary` is flushed
 once per present with the per-pipeline draw/index/dispatch counters
-accumulated since the previous present, plus the last draw parameters,
-push-constant size and bound descriptor sets. A pipeline whose create
-result is `FAILED` never draws — that is the first thing to check for a
-missing object.
+accumulated since the previous present, plus the last draw parameters
+(first vertex/index, vertex offset, indirect count), the bound
+vertex/index buffers and the push-constant size and descriptor sets. A
+pipeline whose create result is `FAILED` never draws — that is the first
+thing to check for a missing object.
 
 ### `sampler` / `ycbcr-create` (M3)
 
@@ -221,10 +262,17 @@ Emitted only when a sampler is created with a
 | `PVRMINE_SWIZZLE_ALL` | `0` | M2: also patch non-present fragment outputs. |
 | `PVRMINE_MASK_EXT` | unset | M2: comma-separated device extensions to hide. |
 | `PVRMINE_DUMP_FRAME` | `0` | M2: dump presented frame N to `frame-N.ppm`. |
+| `PVRMINE_DUMP_FRAMES` | unset | M3.2: comma-separated dump list (`300,1200,2400`). |
 | `PVRMINE_DUMP_ADD_TRANSFER` | `1` | M2: add `TRANSFER_SRC` usage for the dump. |
-| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes. |
+| `PVRMINE_LOG_PIPELINES` | `1` | M3: log pipeline creation with stage shader hashes and state. |
 | `PVRMINE_LOG_DRAWS` | `1` | M3: aggregate draw counters per pipeline, flushed on present. |
+| `PVRMINE_LOG_VIEWS` | `1` | M3.2: log image-view format/aspect (`PLANE_1` for NV12 chroma). |
+| `PVRMINE_LOG_BINDINGS` | `1` | M3.2: track vertex/index buffer bindings for draws. |
 | `PVRMINE_MASK_FEATURES` | unset | M3: comma-separated feature field names to hide, e.g. `shaderDrawParameters,shaderClipDistance`. |
+| `PVRMINE_FORCE_CULL_NONE` | `0` | M3.2: force `VK_CULL_MODE_NONE`. |
+| `PVRMINE_FORCE_WIREFRAME` | `0` | M3.2: force `VK_POLYGON_MODE_LINE`. |
+| `PVRMINE_FORCE_OPAQUE` | `0` | M3.2: disable blending. |
+| `PVRMINE_FORCE_FRONT_FACE` | unset | M3.2: `cw` or `ccw`. |
 
 ## Size expectations
 

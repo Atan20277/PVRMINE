@@ -174,6 +174,10 @@ void build_device_dispatch(DeviceCtx& dev) {
       reinterpret_cast<PFN_vkCreateSwapchainKHR>(dev_fn("vkCreateSwapchainKHR"));
   dev.down.DestroySwapchainKHR =
       reinterpret_cast<PFN_vkDestroySwapchainKHR>(dev_fn("vkDestroySwapchainKHR"));
+  dev.down.GetDeviceQueue =
+      reinterpret_cast<PFN_vkGetDeviceQueue>(dev_fn("vkGetDeviceQueue"));
+  dev.down.GetDeviceQueue2 =
+      reinterpret_cast<PFN_vkGetDeviceQueue2>(dev_fn("vkGetDeviceQueue2"));
   dev.down.AllocateMemory =
       reinterpret_cast<PFN_vkAllocateMemory>(dev_fn("vkAllocateMemory"));
   dev.down.FreeMemory = reinterpret_cast<PFN_vkFreeMemory>(dev_fn("vkFreeMemory"));
@@ -231,6 +235,15 @@ void build_device_dispatch(DeviceCtx& dev) {
   dev.down.CmdPushConstants =
       reinterpret_cast<PFN_vkCmdPushConstants>(dev_fn("vkCmdPushConstants"));
   dev.down.CreateSampler = reinterpret_cast<PFN_vkCreateSampler>(dev_fn("vkCreateSampler"));
+  dev.down.CreateImageView = reinterpret_cast<PFN_vkCreateImageView>(dev_fn("vkCreateImageView"));
+  dev.down.DestroyImageView =
+      reinterpret_cast<PFN_vkDestroyImageView>(dev_fn("vkDestroyImageView"));
+  dev.down.CmdBindVertexBuffers =
+      reinterpret_cast<PFN_vkCmdBindVertexBuffers>(dev_fn("vkCmdBindVertexBuffers"));
+  dev.down.CmdBindIndexBuffer =
+      reinterpret_cast<PFN_vkCmdBindIndexBuffer>(dev_fn("vkCmdBindIndexBuffer"));
+  dev.down.DeviceWaitIdle =
+      reinterpret_cast<PFN_vkDeviceWaitIdle>(dev_fn("vkDeviceWaitIdle"));
 }
 
 bool device_hook_available(const DeviceCtx& dev, const char* name) {
@@ -265,6 +278,14 @@ bool device_hook_available(const DeviceCtx& dev, const char* name) {
     return dev.down.CmdBindDescriptorSets != nullptr;
   if (!std::strcmp(name, "vkCmdPushConstants")) return dev.down.CmdPushConstants != nullptr;
   if (!std::strcmp(name, "vkCreateSampler")) return dev.down.CreateSampler != nullptr;
+  if (!std::strcmp(name, "vkCreateImageView")) return dev.down.CreateImageView != nullptr;
+  if (!std::strcmp(name, "vkDestroyImageView")) return dev.down.DestroyImageView != nullptr;
+  if (!std::strcmp(name, "vkCmdBindVertexBuffers"))
+    return dev.down.CmdBindVertexBuffers != nullptr;
+  if (!std::strcmp(name, "vkCmdBindIndexBuffer")) return dev.down.CmdBindIndexBuffer != nullptr;
+  if (!std::strcmp(name, "vkDeviceWaitIdle")) return dev.down.DeviceWaitIdle != nullptr;
+  if (!std::strcmp(name, "vkGetDeviceQueue")) return dev.down.GetDeviceQueue != nullptr;
+  if (!std::strcmp(name, "vkGetDeviceQueue2")) return dev.down.GetDeviceQueue2 != nullptr;
   if (!std::strcmp(name, "vkAllocateMemory")) return dev.down.AllocateMemory != nullptr;
   return false;
 }

@@ -105,6 +105,25 @@ void hook_cmd_push_constants(DeviceCtx* dev, VkCommandBuffer cmd, VkPipelineLayo
                              const void* values);
 VkResult hook_create_sampler(DeviceCtx* dev, const VkSamplerCreateInfo* create_info,
                              const VkAllocationCallbacks* allocator, VkSampler* sampler);
+
+// M3.2: queue-family bookkeeping and image-view / vertex-input diagnostics.
+// `note_device_queues` is called from vkCreateDevice while the create info is
+// still alive; it records which queue families the application actually
+// enabled, so the dump never guesses.
+void note_device_queues(DeviceCtx* dev, const VkDeviceCreateInfo* create_info);
+uint32_t queue_family_for(DeviceCtx* dev, VkQueue queue);
+void hook_get_device_queue(DeviceCtx* dev, uint32_t family_index, uint32_t queue_index,
+                           VkQueue* queue);
+void hook_get_device_queue2(DeviceCtx* dev, const VkDeviceQueueInfo2* info, VkQueue* queue);
+VkResult hook_create_image_view(DeviceCtx* dev, const VkImageViewCreateInfo* create_info,
+                                const VkAllocationCallbacks* allocator, VkImageView* view);
+void hook_destroy_image_view(DeviceCtx* dev, VkImageView view,
+                             const VkAllocationCallbacks* allocator);
+void hook_cmd_bind_vertex_buffers(DeviceCtx* dev, VkCommandBuffer cmd, uint32_t first_binding,
+                                  uint32_t binding_count, const VkBuffer* buffers,
+                                  const VkDeviceSize* offsets);
+void hook_cmd_bind_index_buffer(DeviceCtx* dev, VkCommandBuffer cmd, VkBuffer buffer,
+                                VkDeviceSize offset, VkIndexType index_type);
 VkResult hook_allocate_memory(DeviceCtx* dev, const VkMemoryAllocateInfo* alloc_info,
                               const VkAllocationCallbacks* allocator, VkDeviceMemory* memory);
 void hook_free_memory(DeviceCtx* dev, VkDeviceMemory memory, const VkAllocationCallbacks* allocator);

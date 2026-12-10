@@ -4,7 +4,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace pvrmine {
 
@@ -47,6 +50,8 @@ struct DeviceDispatch {
   PFN_vkQueuePresentKHR QueuePresentKHR = nullptr;
   PFN_vkCreateSwapchainKHR CreateSwapchainKHR = nullptr;
   PFN_vkDestroySwapchainKHR DestroySwapchainKHR = nullptr;
+  PFN_vkGetDeviceQueue GetDeviceQueue = nullptr;
+  PFN_vkGetDeviceQueue2 GetDeviceQueue2 = nullptr;
   PFN_vkAllocateMemory AllocateMemory = nullptr;
   PFN_vkFreeMemory FreeMemory = nullptr;
 
@@ -86,6 +91,11 @@ struct DeviceDispatch {
   PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets = nullptr;
   PFN_vkCmdPushConstants CmdPushConstants = nullptr;
   PFN_vkCreateSampler CreateSampler = nullptr;
+  PFN_vkCreateImageView CreateImageView = nullptr;
+  PFN_vkDestroyImageView DestroyImageView = nullptr;
+  PFN_vkCmdBindVertexBuffers CmdBindVertexBuffers = nullptr;
+  PFN_vkCmdBindIndexBuffer CmdBindIndexBuffer = nullptr;
+  PFN_vkDeviceWaitIdle DeviceWaitIdle = nullptr;
 };
 
 struct InstanceCtx {
@@ -113,6 +123,13 @@ struct DeviceCtx {
 
   VkPhysicalDeviceFeatures features{};
   bool features_valid = false;
+
+  // M3.2: queue family bookkeeping. vkGetDeviceQueue is recorded so the frame
+  // dump can create its command pool on the *enabled* family that really owns
+  // the present queue instead of guessing from physical-device properties.
+  std::mutex queues_mutex;
+  std::unordered_map<VkQueue, uint32_t> queue_families;
+  std::vector<uint32_t> enabled_queue_families;
 
   std::atomic<uint64_t> images{0};
   std::atomic<uint64_t> shaders{0};

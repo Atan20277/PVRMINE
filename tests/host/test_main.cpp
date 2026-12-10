@@ -364,6 +364,30 @@ void test_m2_helpers() {
   check(!is_feature_masked(disabled, "shaderDrawParameters"), "disabled masks no feature");
 }
 
+void test_m3_2_helpers() {
+  std::vector<uint32_t> frames;
+  check(parse_u32_list("300,1200,2400", &frames), "parse dump frame list");
+  check(frames.size() == 3 && frames[0] == 300 && frames[1] == 1200 && frames[2] == 2400,
+        "dump frame list values");
+  check(parse_u32_list(" 1 , 2 ,, 3 ", &frames), "tolerate whitespace and empty items");
+  check(frames.size() == 3 && frames[2] == 3, "whitespace list values");
+  check(!parse_u32_list("", &frames) && frames.empty(), "reject empty list");
+  check(!parse_u32_list("abc", &frames) && frames.empty(), "reject non-numeric list");
+
+  Quirks q;
+  q.enabled = true;
+  q.dump_frames = {300, 1200};
+  check(should_dump_frame(q, 300), "dump first configured frame");
+  check(should_dump_frame(q, 1200), "dump second configured frame");
+  check(!should_dump_frame(q, 301), "skip unlisted frame");
+  q.dump_frames.clear();
+  q.dump_frame = 42;
+  check(should_dump_frame(q, 42), "legacy single dump frame");
+  check(!should_dump_frame(q, 43), "legacy frame does not leak");
+  q.enabled = false;
+  check(!should_dump_frame(q, 42), "disabled dumps nothing");
+}
+
 std::vector<uint32_t> make_fragment_spirv(bool with_fetch, bool msaa_image = false) {
   std::vector<uint32_t> words = {0x07230203, 0x00010000, 0, 20, 0};
   auto ins = [&](uint16_t op, std::initializer_list<uint32_t> operands) {
@@ -477,6 +501,7 @@ int main() {
   test_quirks();
   test_hooks();
   test_m2_helpers();
+  test_m3_2_helpers();
   if (g_failures) {
     std::fprintf(stderr, "%d test(s) failed\n", g_failures);
     return 1;

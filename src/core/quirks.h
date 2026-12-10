@@ -51,19 +51,35 @@ struct Quirks {
 
   // M2: dump the presented swapchain image at this 1-based present index to a
   // PPM file. 0 disables the dump and leaves swapchain usage untouched.
+  // M3.2 adds a list (`PVRMINE_DUMP_FRAMES=300,1200,2400`) so one run can
+  // capture several moments, e.g. warning screen and gameplay.
   uint32_t dump_frame = 0;
+  std::vector<uint32_t> dump_frames;
   bool dump_add_transfer = true;
 
   // M3: draw/pipeline instrumentation. Draw summaries are aggregated per
   // pipeline and flushed on present, so overhead stays bounded.
   bool log_pipelines = true;
   bool log_draws = true;
+  bool log_views = true;
+  bool log_bindings = true;
 
   // M3: device features (by Vulkan field name) hidden from
   // vkGetPhysicalDeviceFeatures2, e.g. "shaderDrawParameters,shaderClipDistance".
   // DXVK picks shader variants from these bits, so masking one is a reversible
   // way to force a fallback variant.
   std::vector<std::string> mask_features;
+
+  // M3.2 rendering fallbacks / diagnostics (default off). They patch pipeline
+  // state only; PVRMINE_DISABLE=1 makes them inert like every other quirk.
+  //   force_cull_none  - draw both faces (tests winding/culling loss)
+  //   force_wireframe  - polygonMode LINE (tests "drawn but not shaded")
+  //   force_opaque     - disable blending (tests transparent-pass loss)
+  //   force_front_face - 0 keep, 1 clockwise, 2 counter-clockwise
+  bool force_cull_none = false;
+  bool force_wireframe = false;
+  bool force_opaque = false;
+  int force_front_face = 0;
 };
 
 // Parsed once from PVRMINE_* environment variables.
@@ -121,6 +137,11 @@ bool keep_surface_format(const Quirks& q, VkFormat format);
 bool surface_format_is_preferred(const Quirks& q, VkFormat format);
 bool is_extension_masked(const Quirks& q, const char* name);
 bool is_feature_masked(const Quirks& q, const char* name);
+
+// M3.2 helpers. `should_dump_frame` returns true for any configured dump
+// trigger; `parse_u32_list` accepts "1,300,1200" (whitespace tolerated).
+bool should_dump_frame(const Quirks& q, uint64_t present_index);
+bool parse_u32_list(const char* text, std::vector<uint32_t>* out);
 
 }  // namespace pvrmine
 
@@ -206,15 +227,34 @@ inline Quirks load_quirks() {
     }
   }
 
+  if (const char* frames = std::getenv("PVRMINE_DUMP_FRAMES")) {
+    parse_u32_list(frames, &q.dump_frames);
+  }
   if (const char* frame = std::getenv("PVRMINE_DUMP_FRAME")) {
     char* end = nullptr;
     const unsigned long value = std::strtoul(frame, &end, 10);
-    if (end && end != frame) q.dump_frame = static_cast<uint32_t>(value);
+    if (end && end != frame) {
+      q.dump_frame = static_cast<uint32_t>(value);
+      if (q.dump_frame && q.dump_frames.empty()) q.dump_frames.push_back(q.dump_frame);
+    }
   }
   q.dump_add_transfer = env_flag_or("PVRMINE_DUMP_ADD_TRANSFER", true);
 
   q.log_pipelines = env_flag_or("PVRMINE_LOG_PIPELINES", true);
   q.log_draws = env_flag_or("PVRMINE_LOG_DRAWS", true);
+  q.log_views = env_flag_or("PVRMINE_LOG_VIEWS", true);
+  q.log_bindings = env_flag_or("PVRMINE_LOG_BINDINGS", true);
+
+  q.force_cull_none = env_flag_or("PVRMINE_FORCE_CULL_NONE", false);
+  q.force_wireframe = env_flag_or("PVRMINE_FORCE_WIREFRAME", false);
+  q.force_opaque = env_flag_or("PVRMINE_FORCE_OPAQUE", false);
+  if (const char* face = std::getenv("PVRMINE_FORCE_FRONT_FACE")) {
+    if (!std::strcmp(face, "cw")) {
+      q.force_front_face = 1;
+    } else if (!std::strcmp(face, "ccw")) {
+      q.force_front_face = 2;
+    }
+  }
 
   if (const char* masked = std::getenv("PVRMINE_MASK_FEATURES")) {
     std::string list(masked);
